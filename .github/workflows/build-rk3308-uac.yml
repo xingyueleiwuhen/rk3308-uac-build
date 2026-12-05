@@ -1,0 +1,66 @@
+name: Build RK3308 kernel with UAC (USB Audio Gadget)
+
+# 目标：为 RK3308 EVB (rk3308-evb-amic-v11) 编译开启 UAC1 的内核 Image + DTB
+# 触发：在 GitHub 网页 Actions 页手动点 Run workflow
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-20.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev device-tree-compiler u-boot-tools curl xz-utils
+
+      - name: Download Linaro GCC 6.3.1 (matches device kernel)
+        run: |
+          cd $HOME
+          curl -L --retry 3 -o gcc-linaro.tar.xz \
+            "https://releases.linaro.org/components/toolchain/binaries/6.3-2017.05/aarch64-linux-gnu/gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu.tar.xz"
+          tar -xf gcc-linaro.tar.xz
+          echo "TOOLCHAIN=$HOME/gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu/bin/aarch64-linux-gnu-" >> $GITHUB_ENV
+
+      - name: Clone Rockchip kernel (release-4.4)
+        run: |
+          cd $HOME
+          git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
+
+      - name: Enable UAC1 in defconfig
+        working-directory: ${{ runner.home }}/kernel
+        run: |
+          DEF=arch/arm64/configs/rk3308_linux_defconfig
+          echo "CONFIG_USB_CONFIGFS_F_UAC1=y" >> $DEF
+          echo "CONFIG_USB_F_UAC1=y" >> $DEF
+          echo "CONFIG_USB_CONFIGFS_F_UAC2=y" >> $DEF
+          echo "CONFIG_USB_F_UAC2=y" >> $DEF
+          make ARCH=arm64 CROSS_COMPILE=$TOOLCHAIN rk3308_linux_defconfig
+          grep -iE 'USB_CONFIGFS_F_UAC|USB_F_UAC' .config
+
+      - name: Build kernel Image + DTB
+        working-directory: ${{ runner.home }}/kernel
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=$TOOLCHAIN -j$(nproc) Image dtbs
+
+      - name: Verify UAC driver compiled in
+        run: |
+          echo "=== .config UAC ==="
+          grep -iE 'USB_CONFIGFS_F_UAC|USB_F_UAC' $HOME/kernel/.config
+          echo "=== built objects ==="
+          ls -l $HOME/kernel/drivers/usb/gadget/function/f_uac*.o 2>/dev/null || true
+          echo "=== artifacts ==="
+          ls -lh $HOME/kernel/arch/arm64/boot/Image
+          ls -lh $HOME/kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rk3308-uac-image
+          path: |
+            ${{ runner.home }}/kernel/arch/arm64/boot/Image
+            ${{ runner.home }}/kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+            ${{ runner.home }}/kernel/.config
+          if-no-files-found: error
