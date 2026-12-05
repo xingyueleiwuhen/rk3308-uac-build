@@ -10,57 +10,53 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Install build dependencies
+      - name: Install build dependencies + aarch64 toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            libncurses-dev device-tree-compiler u-boot-tools curl xz-utils
-
-      - name: Download Linaro GCC 6.3.1 (matches device kernel)
-        run: |
-          cd $HOME
-          curl -L --retry 3 -o gcc-linaro.tar.xz \
-            "https://releases.linaro.org/components/toolchain/binaries/6.3-2017.05/aarch64-linux-gnu/gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu.tar.xz"
-          tar -xf gcc-linaro.tar.xz
-          echo "TOOLCHAIN=$HOME/gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu/bin/aarch64-linux-gnu-" >> $GITHUB_ENV
+            libncurses-dev device-tree-compiler u-boot-tools \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -1
 
       - name: Clone Rockchip kernel (release-4.4)
         run: |
-          cd $HOME
+          cd $GITHUB_WORKSPACE
           git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
+          echo "KDIR=$GITHUB_WORKSPACE/kernel" >> $GITHUB_ENV
+          echo "CROSS=aarch64-linux-gnu-" >> $GITHUB_ENV
 
       - name: Enable UAC1 in defconfig
-        working-directory: /home/runner/kernel
+        working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
         run: |
           DEF=arch/arm64/configs/rk3308_linux_defconfig
           echo "CONFIG_USB_CONFIGFS_F_UAC1=y" >> $DEF
           echo "CONFIG_USB_F_UAC1=y" >> $DEF
-          echo "CONFIG_USB_CONFIGFS_F_UAC2=y" >> $DEF
-          echo "CONFIG_USB_F_UAC2=y" >> $DEF
-          make ARCH=arm64 CROSS_COMPILE=$TOOLCHAIN rk3308_linux_defconfig
+          make ARCH=arm64 CROSS_COMPILE=$CROSS rk3308_linux_defconfig
+          echo "=== UAC in .config ==="
           grep -iE 'USB_CONFIGFS_F_UAC|USB_F_UAC' .config
 
       - name: Build kernel Image + DTB
-        working-directory: /home/runner/kernel
+        working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
         run: |
-          make ARCH=arm64 CROSS_COMPILE=$TOOLCHAIN -j$(nproc) Image dtbs
+          make ARCH=arm64 CROSS_COMPILE=$CROSS -j$(nproc) Image dtbs
 
       - name: Verify UAC driver compiled in
+        working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
         run: |
           echo "=== .config UAC ==="
-          grep -iE 'USB_CONFIGFS_F_UAC|USB_F_UAC' $HOME/kernel/.config
-          echo "=== built objects ==="
-          ls -l $HOME/kernel/drivers/usb/gadget/function/f_uac*.o 2>/dev/null || true
+          grep -iE 'USB_CONFIGFS_F_UAC|USB_F_UAC' .config
+          echo "=== built UAC objects ==="
+          ls -l drivers/usb/gadget/function/f_uac*.o 2>/dev/null || true
           echo "=== artifacts ==="
-          ls -lh $HOME/kernel/arch/arm64/boot/Image
-          ls -lh $HOME/kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+          ls -lh arch/arm64/boot/Image
+          ls -lh arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
 
       - name: Upload kernel artifacts
         uses: actions/upload-artifact@v4
         with:
           name: rk3308-uac-image
           path: |
-            /home/runner/kernel/arch/arm64/boot/Image
-            /home/runner/kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
-            /home/runner/kernel/.config
+            /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel/arch/arm64/boot/Image
+            /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+            /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel/.config
           if-no-files-found: error
