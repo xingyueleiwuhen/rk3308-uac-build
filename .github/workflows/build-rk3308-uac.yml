@@ -42,7 +42,7 @@ jobs:
           # KCFLAGS=-Wno-error: 4.4 kernel turns warnings into errors, new GCC emits new warnings.
           make ARCH=arm64 CROSS_COMPILE=$CROSS \
             HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" \
-            KCFLAGS="-Wno-error -Wno-stringop-overflow" \
+            KCFLAGS="-Wno-error -Wno-stringop-overflow -Wno-array-bounds -Wno-address -Wno-dangling-pointer -Wno-discarded-qualifiers -Wno-nonnull -Wno-restrict" \
             -j$(nproc) Image dtbs
 
       - name: Verify UAC driver compiled in
