@@ -8,7 +8,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-latest
     steps:
       - name: Install build dependencies
         run: |
@@ -30,7 +30,7 @@ jobs:
           git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
 
       - name: Enable UAC1 in defconfig
-        working-directory: ${{ runner.home }}/kernel
+        working-directory: /home/runner/kernel
         run: |
           DEF=arch/arm64/configs/rk3308_linux_defconfig
           echo "CONFIG_USB_CONFIGFS_F_UAC1=y" >> $DEF
@@ -41,7 +41,7 @@ jobs:
           grep -iE 'USB_CONFIGFS_F_UAC|USB_F_UAC' .config
 
       - name: Build kernel Image + DTB
-        working-directory: ${{ runner.home }}/kernel
+        working-directory: /home/runner/kernel
         run: |
           make ARCH=arm64 CROSS_COMPILE=$TOOLCHAIN -j$(nproc) Image dtbs
 
@@ -60,7 +60,7 @@ jobs:
         with:
           name: rk3308-uac-image
           path: |
-            ${{ runner.home }}/kernel/arch/arm64/boot/Image
-            ${{ runner.home }}/kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
-            ${{ runner.home }}/kernel/.config
+            /home/runner/kernel/arch/arm64/boot/Image
+            /home/runner/kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+            /home/runner/kernel/.config
           if-no-files-found: error
