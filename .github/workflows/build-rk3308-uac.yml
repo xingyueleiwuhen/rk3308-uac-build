@@ -47,12 +47,14 @@ jobs:
           print('disabled forbidden-warning gate')
           PY
 
-      - name: Enable UAC1 in defconfig
+      - name: Enable UAC1 + UAC2 in defconfig
         working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
         run: |
           DEF=arch/arm64/configs/rk3308_linux_defconfig
           echo "CONFIG_USB_CONFIGFS_F_UAC1=y" >> $DEF
           echo "CONFIG_USB_F_UAC1=y" >> $DEF
+          echo "CONFIG_USB_CONFIGFS_F_UAC2=y" >> $DEF
+          echo "CONFIG_USB_F_UAC2=y" >> $DEF
           make ARCH=arm64 CROSS_COMPILE=$CROSS rk3308_linux_defconfig
           echo "=== UAC in .config ==="
           grep -iE 'USB_CONFIGFS_F_UAC|USB_F_UAC' .config
