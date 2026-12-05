@@ -18,10 +18,16 @@ jobs:
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
           aarch64-linux-gnu-gcc --version | head -1
 
-      - name: Clone Rockchip kernel (release-4.4)
+      - name: Clone Rockchip kernel (release-4.4 @ 4.4.143)
         run: |
           cd $GITHUB_WORKSPACE
           git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
+          cd kernel
+          # Match the board's running kernel (4.4.143) and keep RK3308/vendor patches.
+          git fetch --depth 1 origin 40aa66fc6835486b407f0f4ad725375b4dd188db
+          git checkout -q FETCH_HEAD
+          head -5 Makefile
+          ls arch/arm64/configs/rk3308_linux_defconfig
           echo "KDIR=$GITHUB_WORKSPACE/kernel" >> $GITHUB_ENV
           echo "CROSS=aarch64-linux-gnu-" >> $GITHUB_ENV
 
