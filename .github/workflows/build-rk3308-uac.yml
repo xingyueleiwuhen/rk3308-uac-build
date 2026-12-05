@@ -38,8 +38,12 @@ jobs:
       - name: Build kernel Image + DTB
         working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
         run: |
-          # GCC 10+ defaults to -fno-common; old 4.4 dtc needs -fcommon
-          make ARCH=arm64 CROSS_COMPILE=$CROSS HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" -j$(nproc) Image dtbs
+          # GCC 10+ defaults to -fno-common; old 4.4 dtc needs -fcommon.
+          # KCFLAGS=-Wno-error: 4.4 kernel turns warnings into errors, new GCC emits new warnings.
+          make ARCH=arm64 CROSS_COMPILE=$CROSS \
+            HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" \
+            KCFLAGS="-Wno-error -Wno-stringop-overflow" \
+            -j$(nproc) Image dtbs
 
       - name: Verify UAC driver compiled in
         working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
