@@ -216,25 +216,30 @@ def patch(s):
         'hs desc array',
     )
 
-    # 8) bind：autoconfig 反馈端点
+    # 8) bind：autoconfig 端点 —— 关键顺序：先音频 IN，再 feedback
+    #    dwc2 的 g-tx-fifo-size=(256,128,128,64,32,16) 表示 EP3=512B、EP5=128B；
+    #    音频 IN 每 ms 需 192B，必须占 EP3；feedback 只需 4B，放 EP5。
     s = replace_once(
         s,
-        '\tagdev->out_ep = usb_ep_autoconfig(gadget, &fs_epout_desc);\n'
-        '\tif (!agdev->out_ep) {\n'
+        '\tagdev->in_ep = usb_ep_autoconfig(gadget, &fs_epin_desc);\n'
+        '\tif (!agdev->in_ep) {\n'
         '\t\tdev_err(dev, "%s:%d Error!\\n", __func__, __LINE__);\n'
         '\t\treturn ret;\n'
         '\t}\n',
-        '\tagdev->out_ep = usb_ep_autoconfig(gadget, &fs_epout_desc);\n'
-        '\tif (!agdev->out_ep) {\n'
+        '\tagdev->in_ep = usb_ep_autoconfig(gadget, &fs_epin_desc);\n'
+        '\tif (!agdev->in_ep) {\n'
         '\t\tdev_err(dev, "%s:%d Error!\\n", __func__, __LINE__);\n'
         '\t\treturn ret;\n'
         '\t}\n\n'
+        '\t/* feedback EP must be autoconfigured AFTER the audio IN ep, so that\n'
+        '\t * the audio IN ep keeps the larger TX FIFO (EP3=512B, EP5=128B).\n'
+        '\t */\n'
         '\tagdev->in_ep_fback = usb_ep_autoconfig(gadget, &fs_epin_fback_desc);\n'
         '\tif (!agdev->in_ep_fback) {\n'
         '\t\tdev_err(dev, "%s:%d Error!\\n", __func__, __LINE__);\n'
         '\t\treturn ret;\n'
         '\t}\n',
-        'bind autoconfig fback',
+        'bind autoconfig fback after in_ep',
     )
 
     # 9) bind：HS 反馈端点地址回填 + 保存 gadget
@@ -268,7 +273,12 @@ def patch(s):
 		config_ep_by_speed(gadget, fn, epf);
 		prm->srate = agdev_to_uac2_opts(agdev)->c_srate;
 		prm->fb_ep_enabled = true;
-		usb_ep_enable(epf);
+		if (usb_ep_enable(epf)) {
+			dev_err(dev, "%s:%d fback ep enable failed\n",
+				__func__, __LINE__);
+			prm->fb_ep_enabled = false;
+			return 0;
+		}
 
 		/* feedback payload is 3 bytes @FS / 4 bytes @HS, always write 4 */
 		flen = max_t(unsigned int, epf->maxpacket, 4);
@@ -321,6 +331,20 @@ def patch(s):
         '\tfree_ep_fback(agdev, &uac2->c_prm);\n'
         '\tfree_ep(&uac2->c_prm, agdev->out_ep);\n\tagdev->as_out_alt = 0;\n',
         'disable free fback',
+    )
+
+    # 13) 主音频端点 enable 失败要报错（老代码静默忽略返回值，掩盖 FIFO 不足）
+    s = replace_once(
+        s,
+        '\tprm->ep_enabled = true;\n\tusb_ep_enable(ep);\n',
+        '\tprm->ep_enabled = true;\n'
+        '\tif (usb_ep_enable(ep)) {\n'
+        '\t\tdev_err(dev, "%s:%d ep enable failed (ep=%s maxpacket=%d)\\n",\n'
+        '\t\t\t__func__, __LINE__, ep->name, ep->maxpacket);\n'
+        '\t\tprm->ep_enabled = false;\n'
+        '\t\treturn -ENODEV;\n'
+        '\t}\n',
+        'set_alt main ep enable check',
     )
 
     return s
