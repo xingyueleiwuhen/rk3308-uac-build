@@ -343,8 +343,21 @@ def patch(s):
         '\t\t\t__func__, __LINE__, ep->name, ep->maxpacket);\n'
         '\t\tprm->ep_enabled = false;\n'
         '\t\treturn -ENODEV;\n'
-        '\t}\n',
+        '\t}\n'
+        '\tdev_info(dev, "WB: ep ok %s maxpacket=%d intf=%u alt=%u\\n",\n'
+        '\t\t ep->name, ep->maxpacket, intf, alt);\n',
         'set_alt main ep enable check',
+    )
+
+    # 14) set_alt 入口打印接口/alt，便于对齐主机侧 SET_INTERFACE 时序
+    s = replace_once(
+        s,
+        '\tstruct uac2_rtd_params *prm;\n\tint req_len, i;\n',
+        '\tstruct uac2_rtd_params *prm;\n\tint req_len, i;\n\n'
+        '\tdev_info(dev, "WB: set_alt intf=%u alt=%u (ac=%u out=%u in=%u)\\n",\n'
+        '\t\t intf, alt, agdev->ac_intf, agdev->as_out_intf,\n'
+        '\t\t agdev->as_in_intf);\n',
+        'set_alt entry log',
     )
 
     return s
@@ -352,9 +365,9 @@ def patch(s):
 
 def main():
     path = sys.argv[1]
-    src = open(path, encoding='utf-8').read()
+    src = open(path, encoding='utf-8', newline='').read().replace('\r\n', '\n')
     out = patch(src)
-    open(path, 'w', encoding='utf-8').write(out)
+    open(path, 'w', encoding='utf-8', newline='').write(out)
     print('PATCH FEEDBACK OK  %s  %d bytes -> %d bytes' % (path, len(src), len(out)))
     print('  fs_epin_fback_desc   : %d' % out.count('fs_epin_fback_desc'))
     print('  fb_ep_enabled        : %d' % out.count('fb_ep_enabled'))
