@@ -53,6 +53,12 @@ jobs:
           grep -n "fs_epin_fback_desc\|fb_ep_enabled\|agdev_iso_fback_complete\|bNumEndpoints = 2" \
             kernel/drivers/usb/gadget/function/f_uac2.c | head -30
 
+      - name: Apply dwc2 diagnostic logging patch
+        run: |
+          python3 buildrepo/wb_patch_dwc2_debug.py kernel/drivers/usb/dwc2/gadget.c
+          echo "=== WB log tags in gadget.c ==="
+          grep -c "WB:" kernel/drivers/usb/dwc2/gadget.c || true
+
       - name: Enable UAC2 in rk3308_linux_defconfig
         working-directory: kernel
         run: |
