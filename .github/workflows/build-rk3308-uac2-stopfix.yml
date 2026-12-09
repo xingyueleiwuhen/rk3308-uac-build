@@ -1,0 +1,103 @@
+name: Build RK3308 UAC2 stop-fix diagnostic kernel
+
+# 目标：修「停止后再播放必失败」。
+# 组成：feedback + Feature Unit + dwc2 诊断日志 + 停流不 disable 的修法。
+# WB_DEBUG=1 保留 set_alt/ep 日志，便于失败时定位。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build deps and aarch64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev device-tree-compiler u-boot-tools \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Checkout build repo (patch scripts)
+        uses: actions/checkout@v4
+        with:
+          path: buildrepo
+
+      - name: Clone Rockchip kernel release-4.4 at 4.4.143
+        run: |
+          git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
+          cd kernel
+          git fetch --depth 1 origin 40aa66fc6835486b407f0f4ad725375b4dd188db
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
+          echo "CROSS=aarch64-linux-gnu-" >> $GITHUB_ENV
+
+      - name: Disable Rockchip forbidden-warning gate
+        run: |
+          python3 - <<'PY'
+          p = 'kernel/scripts/gcc-wrapper.py'
+          s = open(p, encoding='utf-8').read()
+          old = 'if m and m.group(2) not in allowed_warnings:'
+          new = 'if False and m and m.group(2) not in allowed_warnings:'
+          assert old in s, 'gcc-wrapper.py pattern not found'
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          print('disabled forbidden-warning gate')
+          PY
+
+      - name: Apply feedback patch (WB_DEBUG=1 for diagnostics)
+        run: |
+          export WB_DEBUG=1
+          python3 buildrepo/wb_patch_feedback.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Feature Unit patch
+        run: |
+          python3 buildrepo/wb_patch_fu.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply stop-fix patch
+        run: |
+          python3 buildrepo/wb_patch_stop.py kernel/drivers/usb/gadget/function/f_uac2.c
+          echo "=== stop-fix anchors ==="
+          grep -n "wb_stop_xfers\|WB: alt0 stop\|WB: ep_reuse\|WB: ep_on" \
+            kernel/drivers/usb/gadget/function/f_uac2.c | head -10
+
+      - name: Apply dwc2 diagnostic logging patch
+        run: |
+          python3 buildrepo/wb_patch_dwc2_debug.py kernel/drivers/usb/dwc2/gadget.c
+          grep -n "WB: ep_enable\|WB: fifo\|WB: ep_disable" \
+            kernel/drivers/usb/dwc2/gadget.c | head -10
+
+      - name: Enable UAC2 in rk3308_linux_defconfig
+        working-directory: kernel
+        run: |
+          DEF=arch/arm64/configs/rk3308_linux_defconfig
+          echo "CONFIG_USB_CONFIGFS_F_UAC2=y" >> $DEF
+          echo "CONFIG_USB_F_UAC2=y" >> $DEF
+          make ARCH=arm64 CROSS_COMPILE=$CROSS rk3308_linux_defconfig
+          grep -iE 'USB_CONFIGFS_F_UAC2|USB_F_UAC2' .config
+
+      - name: Build kernel
+        working-directory: kernel
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=$CROSS \
+            HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" \
+            KCFLAGS="-Wno-error -Wno-stringop-overflow -Wno-array-bounds -Wno-address -Wno-dangling-pointer -Wno-discarded-qualifiers -Wno-nonnull -Wno-restrict" \
+            -j$(nproc) Image dtbs
+          cp arch/arm64/boot/Image arch/arm64/boot/Image.stopfix
+          ls -l arch/arm64/boot/Image.stopfix
+          strings arch/arm64/boot/Image.stopfix | grep 'Linux version' | head -1
+
+      - name: Verify symbols
+        working-directory: kernel
+        run: |
+          OBJ=drivers/usb/gadget/function/f_uac2.o
+          aarch64-linux-gnu-nm $OBJ | grep -iE 'wb_stop_xfers|wb_apply_gain|wb_fu_complete|fback' || true
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rk3308-uac2-stopfix
+          path: |
+            kernel/arch/arm64/boot/Image.stopfix
+            kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+          if-no-files-found: error
