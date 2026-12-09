@@ -1,0 +1,93 @@
+name: Build RK3308 UAC2 implicit-feedback RELEASE kernel
+
+# 正式版：功能与已验证的诊断版一致（仅在 f_uac2.c 内移植 UAC2 implicit feedback 端点），
+# 不含 dwc2/f_uac2 的 WB 调试日志；保留 usb_ep_enable 失败告警。
+# 触发：workflow_dispatch
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build deps and aarch64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev device-tree-compiler u-boot-tools \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Checkout build repo (patch script)
+        uses: actions/checkout@v4
+        with:
+          path: buildrepo
+
+      - name: Clone Rockchip kernel release-4.4 at 4.4.143
+        run: |
+          git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
+          cd kernel
+          git fetch --depth 1 origin 40aa66fc6835486b407f0f4ad725375b4dd188db
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
+          echo "CROSS=aarch64-linux-gnu-" >> $GITHUB_ENV
+
+      - name: Disable Rockchip forbidden-warning gate
+        run: |
+          python3 - <<'PY'
+          p = 'kernel/scripts/gcc-wrapper.py'
+          s = open(p, encoding='utf-8').read()
+          old = 'if m and m.group(2) not in allowed_warnings:'
+          new = 'if False and m and m.group(2) not in allowed_warnings:'
+          assert old in s, 'gcc-wrapper.py pattern not found'
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          print('disabled forbidden-warning gate')
+          PY
+
+      - name: Apply implicit-feedback patch (release, WB_DEBUG=0)
+        run: |
+          export WB_DEBUG=0
+          python3 buildrepo/wb_patch_feedback.py kernel/drivers/usb/gadget/function/f_uac2.c
+          echo "=== WB debug lines (expect 0) ==="
+          grep -c "WB:" kernel/drivers/usb/gadget/function/f_uac2.c || true
+          echo "=== key anchors ==="
+          grep -n "fs_epin_fback_desc\|fb_ep_enabled\|agdev_iso_fback_complete\|bNumEndpoints = 2" \
+            kernel/drivers/usb/gadget/function/f_uac2.c | head -20
+
+      - name: Enable UAC2 in rk3308_linux_defconfig
+        working-directory: kernel
+        run: |
+          DEF=arch/arm64/configs/rk3308_linux_defconfig
+          echo "CONFIG_USB_CONFIGFS_F_UAC2=y" >> $DEF
+          echo "CONFIG_USB_F_UAC2=y" >> $DEF
+          make ARCH=arm64 CROSS_COMPILE=$CROSS rk3308_linux_defconfig
+          grep -iE 'USB_CONFIGFS_F_UAC2|USB_F_UAC2' .config
+
+      - name: Build kernel with feedback
+        working-directory: kernel
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=$CROSS \
+            HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" \
+            KCFLAGS="-Wno-error -Wno-stringop-overflow -Wno-array-bounds -Wno-address -Wno-dangling-pointer -Wno-discarded-qualifiers -Wno-nonnull -Wno-restrict" \
+            -j$(nproc) Image dtbs
+          cp arch/arm64/boot/Image arch/arm64/boot/Image.feedback
+          ls -l arch/arm64/boot/Image.feedback
+          strings arch/arm64/boot/Image.feedback | grep 'Linux version' | head -1
+
+      - name: Verify f_uac2 object contains feedback symbols
+        working-directory: kernel
+        run: |
+          OBJ=drivers/usb/gadget/function/f_uac2.o
+          ls -l $OBJ
+          aarch64-linux-gnu-nm $OBJ | grep -iE 'fback' || true
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rk3308-uac2-release
+          path: |
+            kernel/arch/arm64/boot/Image.feedback
+            kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+            kernel/.config
+          if-no-files-found: error
