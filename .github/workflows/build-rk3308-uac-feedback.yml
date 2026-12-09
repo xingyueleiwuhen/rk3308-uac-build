@@ -104,7 +104,7 @@ jobs:
           print('PATCH B OK: IN->SYNCHRONOUS')
           PY
 
-      - name: Build kernel B (full: OUT adaptive + IN synchronous)
+      - name: "Build kernel B (full: OUT adaptive + IN synchronous)"
         working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
         run: |
           make ARCH=arm64 CROSS_COMPILE=$CROSS \
