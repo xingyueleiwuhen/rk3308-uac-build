@@ -8,6 +8,9 @@
 所有锚点均带断言，命中数不为 1 即报错退出，绝不静默改错。
 """
 import sys
+import os
+
+WB_DEBUG = os.environ.get('WB_DEBUG', '1') == '1'
 
 FEEDBACK_HELPERS = r'''
 /* ---------- WorkBuddy: UAC2 implicit feedback (ported from mainline u_audio.c) ---------- */
@@ -334,6 +337,8 @@ def patch(s):
     )
 
     # 13) 主音频端点 enable 失败要报错（老代码静默忽略返回值，掩盖 FIFO 不足）
+    WB_OK_LOG = ('\tdev_info(dev, "WB: ep ok %s maxpacket=%d intf=%u alt=%u\\n",\n'
+                 '\t\t ep->name, ep->maxpacket, intf, alt);\n') if WB_DEBUG else ''
     s = replace_once(
         s,
         '\tprm->ep_enabled = true;\n\tusb_ep_enable(ep);\n',
@@ -344,21 +349,21 @@ def patch(s):
         '\t\tprm->ep_enabled = false;\n'
         '\t\treturn -ENODEV;\n'
         '\t}\n'
-        '\tdev_info(dev, "WB: ep ok %s maxpacket=%d intf=%u alt=%u\\n",\n'
-        '\t\t ep->name, ep->maxpacket, intf, alt);\n',
+        + WB_OK_LOG,
         'set_alt main ep enable check',
     )
 
     # 14) set_alt 入口打印接口/alt，便于对齐主机侧 SET_INTERFACE 时序
-    s = replace_once(
-        s,
-        '\tstruct uac2_rtd_params *prm;\n\tint req_len, i;\n',
-        '\tstruct uac2_rtd_params *prm;\n\tint req_len, i;\n\n'
-        '\tdev_info(dev, "WB: set_alt intf=%u alt=%u (ac=%u out=%u in=%u)\\n",\n'
-        '\t\t intf, alt, agdev->ac_intf, agdev->as_out_intf,\n'
-        '\t\t agdev->as_in_intf);\n',
-        'set_alt entry log',
-    )
+    if WB_DEBUG:
+        s = replace_once(
+            s,
+            '\tstruct uac2_rtd_params *prm;\n\tint req_len, i;\n',
+            '\tstruct uac2_rtd_params *prm;\n\tint req_len, i;\n\n'
+            '\tdev_info(dev, "WB: set_alt intf=%u alt=%u (ac=%u out=%u in=%u)\\n",\n'
+            '\t\t intf, alt, agdev->ac_intf, agdev->as_out_intf,\n'
+            '\t\t agdev->as_in_intf);\n',
+            'set_alt entry log',
+        )
 
     return s
 
