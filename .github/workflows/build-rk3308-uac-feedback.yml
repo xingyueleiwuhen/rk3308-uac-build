@@ -1,0 +1,138 @@
+name: Build RK3308 UAC2 async-fix kernels (OUT-only + full)
+
+# 目标：在 4.4.143 同一基线上，编译两个 UAC2 端点同步类型修复版本
+#   A = Image.outonly : 仅 OUT 端点 ASYNC -> ADAPTIVE（保守，保住已工作的 IN 录音）
+#   B = Image.full    : OUT->ADAPTIVE 且 IN->SYNCHRONOUS（Rockchip 官方 commit 5e962a0）
+# 触发：workflow_dispatch
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build dependencies + aarch64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev device-tree-compiler u-boot-tools \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Clone Rockchip kernel (release-4.4 @ 4.4.143)
+        run: |
+          cd $GITHUB_WORKSPACE
+          git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
+          cd kernel
+          git fetch --depth 1 origin 40aa66fc6835486b407f0f4ad725375b4dd188db
+          git checkout -q FETCH_HEAD
+          head -5 Makefile
+          echo "KDIR=$GITHUB_WORKSPACE/kernel" >> $GITHUB_ENV
+          echo "CROSS=aarch64-linux-gnu-" >> $GITHUB_ENV
+
+      - name: Disable Rockchip forbidden-warning gate
+        working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
+        run: |
+          python3 - <<'PY'
+          p = 'scripts/gcc-wrapper.py'
+          s = open(p, encoding='utf-8').read()
+          old = 'if m and m.group(2) not in allowed_warnings:'
+          new = 'if False and m and m.group(2) not in allowed_warnings:'
+          assert old in s, 'gcc-wrapper.py pattern not found'
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          print('disabled forbidden-warning gate')
+          PY
+
+      - name: Enable UAC1 + UAC2 in defconfig
+        working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
+        run: |
+          DEF=arch/arm64/configs/rk3308_linux_defconfig
+          echo "CONFIG_USB_CONFIGFS_F_UAC1=y" >> $DEF
+          echo "CONFIG_USB_F_UAC1=y" >> $DEF
+          echo "CONFIG_USB_CONFIGFS_F_UAC2=y" >> $DEF
+          echo "CONFIG_USB_F_UAC2=y" >> $DEF
+          make ARCH=arm64 CROSS_COMPILE=$CROSS rk3308_linux_defconfig
+          grep -iE 'USB_CONFIGFS_F_UAC|USB_F_UAC' .config
+
+      - name: Patch A - OUT endpoints ASYNC -> ADAPTIVE only
+        working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
+        run: |
+          python3 - <<'PY'
+          p='drivers/usb/gadget/function/f_uac2.c'
+          s=open(p,encoding='utf-8').read()
+          OLD='USB_ENDPOINT_XFER_ISOC | USB_ENDPOINT_SYNC_ASYNC'
+          NEW='USB_ENDPOINT_XFER_ISOC | USB_ENDPOINT_SYNC_ADAPTIVE'
+          for struct in ['fs_epout_desc','hs_epout_desc']:
+              marker='static struct usb_endpoint_descriptor '+struct+' = {'
+              i=s.index(marker)
+              j=s.index('};',i)
+              b=s[i:j]
+              assert b.count(OLD)==1,(struct,b.count(OLD))
+              s=s[:i]+b.replace(OLD,NEW,1)+s[j:]
+          open(p,'w',encoding='utf-8').write(s)
+          print('PATCH A OK: OUT->ADAPTIVE')
+          PY
+
+      - name: Build kernel A (OUT adaptive only)
+        working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=$CROSS \
+            HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" \
+            KCFLAGS="-Wno-error -Wno-stringop-overflow -Wno-array-bounds -Wno-address -Wno-dangling-pointer -Wno-discarded-qualifiers -Wno-nonnull -Wno-restrict" \
+            -j$(nproc) Image dtbs
+          cp arch/arm64/boot/Image arch/arm64/boot/Image.outonly
+          echo "=== Image A ==="; ls -lh arch/arm64/boot/Image.outonly
+
+      - name: Patch B - additionally IN endpoints ASYNC -> SYNCHRONOUS
+        working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
+        run: |
+          python3 - <<'PY'
+          p='drivers/usb/gadget/function/f_uac2.c'
+          s=open(p,encoding='utf-8').read()
+          OLD='USB_ENDPOINT_XFER_ISOC | USB_ENDPOINT_SYNC_ASYNC'
+          NEW='USB_ENDPOINT_XFER_ISOC | USB_ENDPOINT_SYNC_SYNC'
+          # 此时 OUT 已是 ADAPTIVE，仅剩 IN 两处 ASYNC
+          for struct in ['fs_epin_desc','hs_epin_desc']:
+              marker='static struct usb_endpoint_descriptor '+struct+' = {'
+              i=s.index(marker)
+              j=s.index('};',i)
+              b=s[i:j]
+              assert b.count(OLD)==1,(struct,b.count(OLD))
+              s=s[:i]+b.replace(OLD,NEW,1)+s[j:]
+          open(p,'w',encoding='utf-8').write(s)
+          print('PATCH B OK: IN->SYNCHRONOUS')
+          PY
+
+      - name: Build kernel B (full: OUT adaptive + IN synchronous)
+        working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=$CROSS \
+            HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" \
+            KCFLAGS="-Wno-error -Wno-stringop-overflow -Wno-array-bounds -Wno-address -Wno-dangling-pointer -Wno-discarded-qualifiers -Wno-nonnull -Wno-restrict" \
+            -j$(nproc) Image
+          cp arch/arm64/boot/Image arch/arm64/boot/Image.full
+          echo "=== Image B ==="; ls -lh arch/arm64/boot/Image.full
+
+      - name: Verify artifacts
+        working-directory: /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel
+        run: |
+          echo "=== .config UAC ==="; grep -iE 'USB_CONFIGFS_F_UAC|USB_F_UAC' .config
+          echo "=== built objects ==="; ls -l drivers/usb/gadget/function/f_uac*.o
+          echo "=== version strings ==="
+          strings arch/arm64/boot/Image.outonly | grep 'Linux version' | head -1
+          strings arch/arm64/boot/Image.full | grep 'Linux version' | head -1
+          echo "=== sizes ==="
+          ls -lh arch/arm64/boot/Image.outonly arch/arm64/boot/Image.full \
+            arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rk3308-uac-fixed
+          path: |
+            /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel/arch/arm64/boot/Image.outonly
+            /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel/arch/arm64/boot/Image.full
+            /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+            /home/runner/work/rk3308-uac-build/rk3308-uac-build/kernel/.config
+          if-no-files-found: error
