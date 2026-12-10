@@ -133,7 +133,7 @@ desc_block = (
     '#define WB_PU_DR_ATTACK\t\t0x05\n'
     '#define WB_PU_DR_RELEASE\t0x06\n'
     '\n'
-    'static struct wb_pu_desc out_pu_desc = {\n'
+    'static struct wb_pu_desc out_pu_desc __attribute__((unused)) = {\n'
     '\t.bLength = sizeof(struct wb_pu_desc),\n'
     '\t.bDescriptorType = USB_DT_CS_INTERFACE,\n'
     '\t.bDescriptorSubtype = UAC2_PROCESSING_UNIT_V2,\n'
@@ -148,7 +148,7 @@ desc_block = (
     '\t.iProcessing = 0,\n'
     '};\n'
     '\n'
-    'static struct wb_pu_desc in_pu_desc = {\n'
+    'static struct wb_pu_desc in_pu_desc __attribute__((unused)) = {\n'
     '\t.bLength = sizeof(struct wb_pu_desc),\n'
     '\t.bDescriptorType = USB_DT_CS_INTERFACE,\n'
     '\t.bDescriptorSubtype = UAC2_PROCESSING_UNIT_V2,\n'
@@ -203,34 +203,33 @@ s = once(
 s = once(
     s,
     '\t.bSourceID = USB_OUT_FU_ID,\n\t.bCSourceID = USB_OUT_CLK_ID,\n',
-    '\t.bSourceID = USB_OUT_PU_ID,\n\t.bCSourceID = USB_OUT_CLK_ID,\n',
-    'rewire out ot',
+    '\t.bSourceID = USB_OUT_FU_ID,\n\t.bCSourceID = USB_OUT_CLK_ID,\n',
+    'rewire out ot (no-op: keep FU)',
 )
-# XU descriptor is not exposed to the host (its private GUID broke
-# snd-usb-audio mixer parsing), so keep the OT linked to the PU directly.
-# Vendor requests still target entity 11 and are handled in afunc_setup.
+# Neither PU nor XU descriptors are exposed: both broke snd-usb-audio mixer
+# parsing on the IPBox (6.1). Keep topology identical to the verified-good
+# FU-only build; the AGC/XU logic is still reachable by vendor control
+# requests to hidden entities 9/10/11.
 s = once(
     s,
     '\t.bSourceID = USB_IN_FU_ID,\n\t.bCSourceID = USB_IN_CLK_ID,\n',
-    '\t.bSourceID = USB_IN_PU_ID,\n\t.bCSourceID = USB_IN_CLK_ID,\n',
-    'rewire in ot',
+    '\t.bSourceID = USB_IN_FU_ID,\n\t.bCSourceID = USB_IN_CLK_ID,\n',
+    'rewire in ot (no-op: keep FU)',
 )
 
 # ---------------------------------------------------------------- 5) total length
 s = once(
     s,
     '\t\t\t+ sizeof out_fu_desc + sizeof in_fu_desc,\n',
-    '\t\t\t+ sizeof out_fu_desc + sizeof in_fu_desc\n'
-    '\t\t\t+ sizeof out_pu_desc + sizeof in_pu_desc,\n',
+    '\t\t\t+ sizeof out_fu_desc + sizeof in_fu_desc,\n',
     'wTotalLength',
 )
 
 # ---------------------------------------------------------------- 6) descriptor arrays
 old_arr = '\t(struct usb_descriptor_header *)&in_fu_desc,\n'
-new_arr = ('\t(struct usb_descriptor_header *)&in_fu_desc,\n'
-           '\t(struct usb_descriptor_header *)&out_pu_desc,\n'
-           '\t(struct usb_descriptor_header *)&in_pu_desc,\n'
-)
+# Keep the descriptor set byte-for-byte identical to the verified-good
+# FU-only build. PU/XU logic is reachable via hidden vendor entities only.
+new_arr = '\t(struct usb_descriptor_header *)&in_fu_desc,\n'
 cnt = s.count(old_arr)
 if cnt != 2:
     raise SystemExit('ANCHOR FAIL [desc arrays] count=%d' % cnt)
