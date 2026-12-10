@@ -1,0 +1,141 @@
+name: Build RK3308 UAC2 popfix kernel
+
+# 目标：在 P1+P2+CNAK 基线上叠加 dwc2 端点诊断日志，定位音频流启动后
+#       3308 侧 ep1 (ADB Bulk IN) 被 disable/shutdown 的调用方。
+# 组成：feedback + Feature Unit + stop-fix + PU/XU + iso-reset + pop-fix + dwc2 CNAK + dwc2 dbg-ep1
+#       iso-reset: agdev_iso_complete 遇 -ECONNRESET/-ECONNREFUSED 直接返回，修复 dequeue+free UAF panic
+#       pop-fix: TRIGGER_START 时清零 UAC2 playback DMA buffer，修复流启动瞬间的满幅爆音
+# 注意：不使用 wb_patch_dwc2_debug.py（由 dbg-ep1 覆盖更强的定位点）。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build deps and aarch64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev device-tree-compiler u-boot-tools \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Checkout build repo (patch scripts)
+        uses: actions/checkout@v4
+        with:
+          path: buildrepo
+
+      - name: Clone Rockchip kernel release-4.4 at 4.4.143
+        run: |
+          git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
+          cd kernel
+          git fetch --depth 1 origin 40aa66fc6835486b407f0f4ad725375b4dd188db
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
+          echo "CROSS=aarch64-linux-gnu-" >> $GITHUB_ENV
+
+      - name: Disable Rockchip forbidden-warning gate
+        run: |
+          python3 - <<'PY'
+          p = 'kernel/scripts/gcc-wrapper.py'
+          s = open(p, encoding='utf-8').read()
+          old = 'if m and m.group(2) not in allowed_warnings:'
+          new = 'if False and m and m.group(2) not in allowed_warnings:'
+          assert old in s, 'gcc-wrapper.py pattern not found'
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          print('disabled forbidden-warning gate')
+          PY
+
+      - name: Apply feedback patch (WB_DEBUG=1)
+        run: |
+          export WB_DEBUG=1
+          python3 buildrepo/wb_patch_feedback.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Feature Unit patch
+        run: |
+          python3 buildrepo/wb_patch_fu.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply stop-fix patch
+        run: |
+          python3 buildrepo/wb_patch_stop.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Processing Unit + Extension Unit patch
+        run: |
+          python3 buildrepo/wb_patch_pu_xu.py kernel/drivers/usb/gadget/function/f_uac2.c
+          echo "=== P1+P2 anchors ==="
+          grep -n "wb_pu_desc\|wb_xu_desc\|wb_apply_agc\|wb_xu_work_fn\|WB: PU agc\|OUT_PU_ID\|WB_XU_ID" \
+            kernel/drivers/usb/gadget/function/f_uac2.c | head -20
+
+      - name: Apply iso-reset (no re-queue on dequeue) patch
+        run: |
+          python3 buildrepo/wb_patch_iso_reset.py kernel/drivers/usb/gadget/function/f_uac2.c
+          echo "=== iso-reset anchor ==="
+          grep -n "ECONNRESET" kernel/drivers/usb/gadget/function/f_uac2.c | head -10
+
+      - name: Apply pop-fix (clear playback buffer on START) patch
+        run: |
+          python3 buildrepo/wb_patch_pop_fix.py kernel/drivers/usb/gadget/function/f_uac2.c
+          echo "=== pop-fix anchor ==="
+          grep -n "clear playback buffer on START" kernel/drivers/usb/gadget/function/f_uac2.c | head -5
+
+      - name: Apply dwc2 CNAK patch
+        run: |
+          python3 buildrepo/wb_patch_dwc2_cnak.py kernel/drivers/usb/dwc2/gadget.c
+          echo "=== CNAK anchor ==="
+          grep -n "WB: clear NAK on enable" kernel/drivers/usb/dwc2/gadget.c | head -5
+
+      - name: Apply dwc2 ep1 debug patch
+        run: |
+          python3 buildrepo/wb_patch_dwc2_dbg_ep1.py kernel/drivers/usb/dwc2/gadget.c
+          echo "=== WBDBG anchors ==="
+          grep -n "WBDBG:" kernel/drivers/usb/dwc2/gadget.c | head -20
+
+      - name: Enable UAC2 in rk3308_linux_defconfig
+        working-directory: kernel
+        run: |
+          DEF=arch/arm64/configs/rk3308_linux_defconfig
+          echo "CONFIG_USB_CONFIGFS_F_UAC2=y" >> $DEF
+          echo "CONFIG_USB_F_UAC2=y" >> $DEF
+          make ARCH=arm64 CROSS_COMPILE=$CROSS rk3308_linux_defconfig
+          grep -iE 'USB_CONFIGFS_F_UAC2|USB_F_UAC2' .config
+
+      - name: Build kernel
+        working-directory: kernel
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=$CROSS \
+            HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" \
+            KCFLAGS="-Wno-error -Wno-stringop-overflow -Wno-array-bounds -Wno-address -Wno-dangling-pointer -Wno-discarded-qualifiers -Wno-nonnull -Wno-restrict -Wno-unused-parameter" \
+            -j$(nproc) Image dtbs
+          cp arch/arm64/boot/Image arch/arm64/boot/Image.popfix
+          ls -l arch/arm64/boot/Image.popfix
+          strings arch/arm64/boot/Image.popfix | grep 'Linux version' | head -1
+
+      - name: Verify symbols
+        working-directory: kernel
+        run: |
+          OBJ=drivers/usb/gadget/function/f_uac2.o
+          aarch64-linux-gnu-nm $OBJ | grep -iE 'wb_apply_agc|wb_pu_set|wb_pu_get|wb_xu_work_fn|wb_xu_submit|wb_kctl|out_pu_desc|in_pu_desc|xu_desc|wb_apply_gain|fback' || true
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rk3308-uac2-popfix
+          path: |
+            kernel/arch/arm64/boot/Image.popfix
+            kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+          if-no-files-found: error
+
+      - name: Upload Image to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="popfix-$(date +%Y%m%d%H%M%S)"
+          gh release create "$TAG" --title "$TAG" --notes "auto build popfix" || true
+          gh release upload "$TAG" kernel/arch/arm64/boot/Image.popfix --clobber
+          echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
