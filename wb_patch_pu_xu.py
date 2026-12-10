@@ -133,7 +133,7 @@ desc_block = (
     '#define WB_PU_DR_ATTACK\t\t0x05\n'
     '#define WB_PU_DR_RELEASE\t0x06\n'
     '\n'
-    'static struct wb_pu_desc out_pu_desc __attribute__((unused)) = {\n'
+    'static struct wb_pu_desc out_pu_desc = {\n'
     '\t.bLength = sizeof(struct wb_pu_desc),\n'
     '\t.bDescriptorType = USB_DT_CS_INTERFACE,\n'
     '\t.bDescriptorSubtype = UAC2_PROCESSING_UNIT_V2,\n'
@@ -148,7 +148,7 @@ desc_block = (
     '\t.iProcessing = 0,\n'
     '};\n'
     '\n'
-    'static struct wb_pu_desc in_pu_desc __attribute__((unused)) = {\n'
+    'static struct wb_pu_desc in_pu_desc = {\n'
     '\t.bLength = sizeof(struct wb_pu_desc),\n'
     '\t.bDescriptorType = USB_DT_CS_INTERFACE,\n'
     '\t.bDescriptorSubtype = UAC2_PROCESSING_UNIT_V2,\n'
@@ -177,13 +177,16 @@ desc_block = (
     '\t__u8 iExtension;\n'
     '} __packed;\n'
     '\n'
-    'static struct wb_xu_desc xu_desc __attribute__((unused)) = {\n'
+    'static struct wb_xu_desc xu_desc = {\n'
     '\t.bLength = sizeof(struct wb_xu_desc),\n'
     '\t.bDescriptorType = USB_DT_CS_INTERFACE,\n'
     '\t.bDescriptorSubtype = UAC2_EXTENSION_UNIT_V2,\n'
     '\t.bUnitID = WB_XU_ID,\n'
-    '\t.bGUID = { 0x57, 0x42, 0x58, 0x55, 0x01, 0x00, 0x10, 0x00,\n'
-    '\t\t   0x80, 0x00, 0x00, 0x2a, 0xae, 0x1d, 0x00, 0x00 },\n'
+    '\t/* Linux snd-usb-audio parses XU with the UAC1 PU layout:\\n'
+    '\t * GUID[2] is read as bNrInPins and GUID[3] as baSourceID[0].\n'
+    '\t * Keep them valid (1 pin, source = FU8) or mixer creation fails. */\n'
+    '\t.bGUID = { 0x00, 0x00, 0x01, 0x08, 0x00, 0x00, 0x00, 0x00,\n'
+    '\t\t   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },\n'
     '\t.bNumControls = WB_XU_NSEL,\n'
     '\t.bNrInPins = 1,\n'
     '\t.baSourceID = USB_IN_PU_ID,\n'
@@ -203,8 +206,8 @@ s = once(
 s = once(
     s,
     '\t.bSourceID = USB_OUT_FU_ID,\n\t.bCSourceID = USB_OUT_CLK_ID,\n',
-    '\t.bSourceID = USB_OUT_FU_ID,\n\t.bCSourceID = USB_OUT_CLK_ID,\n',
-    'rewire out ot (no-op: keep FU)',
+    '\t.bSourceID = USB_OUT_PU_ID,\n\t.bCSourceID = USB_OUT_CLK_ID,\n',
+    'rewire out ot',
 )
 # Neither PU nor XU descriptors are exposed: both broke snd-usb-audio mixer
 # parsing on the IPBox (6.1). Keep topology identical to the verified-good
@@ -213,23 +216,26 @@ s = once(
 s = once(
     s,
     '\t.bSourceID = USB_IN_FU_ID,\n\t.bCSourceID = USB_IN_CLK_ID,\n',
-    '\t.bSourceID = USB_IN_FU_ID,\n\t.bCSourceID = USB_IN_CLK_ID,\n',
-    'rewire in ot (no-op: keep FU)',
+    '\t.bSourceID = WB_XU_ID,\n\t.bCSourceID = USB_IN_CLK_ID,\n',
+    'rewire in ot',
 )
 
 # ---------------------------------------------------------------- 5) total length
 s = once(
     s,
     '\t\t\t+ sizeof out_fu_desc + sizeof in_fu_desc,\n',
-    '\t\t\t+ sizeof out_fu_desc + sizeof in_fu_desc,\n',
+    '\t\t\t+ sizeof out_fu_desc + sizeof in_fu_desc\n'
+    '\t\t\t+ sizeof out_pu_desc + sizeof in_pu_desc\n'
+    '\t\t\t+ sizeof xu_desc,\n',
     'wTotalLength',
 )
 
 # ---------------------------------------------------------------- 6) descriptor arrays
 old_arr = '\t(struct usb_descriptor_header *)&in_fu_desc,\n'
-# Keep the descriptor set byte-for-byte identical to the verified-good
-# FU-only build. PU/XU logic is reachable via hidden vendor entities only.
-new_arr = '\t(struct usb_descriptor_header *)&in_fu_desc,\n'
+new_arr = ('\t(struct usb_descriptor_header *)&in_fu_desc,\n'
+           '\t(struct usb_descriptor_header *)&out_pu_desc,\n'
+           '\t(struct usb_descriptor_header *)&in_pu_desc,\n'
+           '\t(struct usb_descriptor_header *)&xu_desc,\n')
 cnt = s.count(old_arr)
 if cnt != 2:
     raise SystemExit('ANCHOR FAIL [desc arrays] count=%d' % cnt)
