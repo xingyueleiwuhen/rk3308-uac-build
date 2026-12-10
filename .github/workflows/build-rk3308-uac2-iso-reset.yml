@@ -1,4 +1,4 @@
-name: Build RK3308 UAC2 dbg-ep1 kernel
+name: Build RK3308 UAC2 iso-reset kernel
 
 # 目标：在 P1+P2+CNAK 基线上叠加 dwc2 端点诊断日志，定位音频流启动后
 #       3308 侧 ep1 (ADB Bulk IN) 被 disable/shutdown 的调用方。
@@ -126,7 +126,8 @@ jobs:
 
       - name: Upload Image to release
         working-directory: kernel
-        env:/n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="iso-reset-$(date +%Y%m%d%H%M%S)"
           gh release create "$TAG" --title "$TAG" --notes "auto build iso-reset" || true
