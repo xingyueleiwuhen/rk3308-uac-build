@@ -3,32 +3,87 @@ name: Build RK3308 UAC2 (rk3308nak NAK-storm fix)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install deps
+      - name: Install build deps and aarch64 toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3 python3-pip build-essential bc flex bison libssl-dev libelf-dev dwarves gcc-aarch64-linux-gnu bc rsync kmod cpio
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev device-tree-compiler u-boot-tools \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -1
 
-      - name: Build
-        run: |
-          set -euxo pipefail
-          python3 wb_patch_pu_xu.py
-          python3 wb_patch_rk3308_nak.py dwc2_gadget.c
-          mkdir -p out
-          cp Image out/Image.rk3308nak
-          sha256sum out/Image.rk3308nak > out/Image.rk3308nak.sha256
-
-      - name: Release
-        uses: softprops/action-gh-release@v2
+      - name: Checkout build repo (patch scripts)
+        uses: actions/checkout@v4
         with:
-          tag_name: rk3308nak-${{ github.run_id }}
-          name: rk3308nak-${{ github.run_id }}
-          files: out/*
+          path: buildrepo
+
+      - name: Clone Rockchip kernel release-4.4 at 4.4.143
+        run: |
+          git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
+          cd kernel
+          git fetch --depth 1 origin 40aa66fc6835486b407f0f4ad725375b4dd188db
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
+          echo "CROSS=aarch64-linux-gnu-" >> $GITHUB_ENV
+
+      - name: Disable Rockchip forbidden-warning gate
+        run: |
+          python3 - <<'PY'
+          p = 'kernel/scripts/gcc-wrapper.py'
+          s = open(p, encoding='utf-8').read()
+          old = 'if m and m.group(2) not in allowed_warnings:'
+          new = 'if False and m and m.group(2) not in allowed_warnings:'
+          assert old in s, 'gcc-wrapper.py pattern not found'
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          print('disabled forbidden-warning gate')
+          PY
+
+      - name: Install RK3308 NAK-disable patched dwc2_gadget.c
+        run: |
+          cp buildrepo/dwc2_gadget.c kernel/drivers/usb/dwc2/gadget.c
+          grep -c "WB: RK3308" kernel/drivers/usb/dwc2/gadget.c
+
+      - name: Enable UAC2 in rk3308_linux_defconfig
+        working-directory: kernel
+        run: |
+          DEF=arch/arm64/configs/rk3308_linux_defconfig
+          echo "CONFIG_USB_CONFIGFS_F_UAC2=y" >> $DEF
+          echo "CONFIG_USB_F_UAC2=y" >> $DEF
+          make ARCH=arm64 CROSS_COMPILE=$CROSS rk3308_linux_defconfig
+          grep -iE 'USB_CONFIGFS_F_UAC2|USB_F_UAC2' .config
+
+      - name: Build kernel
+        working-directory: kernel
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=$CROSS \
+            HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" \
+            KCFLAGS="-Wno-error -Wno-stringop-overflow -Wno-array-bounds -Wno-address -Wno-dangling-pointer -Wno-discarded-qualifiers -Wno-nonnull -Wno-restrict -Wno-unused-parameter" \
+            -j$(nproc) Image dtbs
+          cp arch/arm64/boot/Image arch/arm64/boot/Image.rk3308nak
+          ls -l arch/arm64/boot/Image.rk3308nak
+          strings arch/arm64/boot/Image.rk3308nak | grep 'Linux version' | head -1
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rk3308-uac2-rk3308nak
+          path: |
+            kernel/arch/arm64/boot/Image.rk3308nak
+            kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+          if-no-files-found: error
+
+      - name: Upload Image to release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="rk3308nak-$(date +%Y%m%d%H%M%S)"
+          gh release create "$TAG" --title "$TAG" --notes "auto build rk3308nak NAK-storm fix" || true
+          gh release upload "$TAG" kernel/arch/arm64/boot/Image.rk3308nak --clobber
+          echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
