@@ -230,6 +230,41 @@ s = once(
     'wTotalLength',
 )
 
+# ---------------------------------------------------------------- 17) underrun fix: force ep re-enable on next alt1
+s = once(
+    s,
+    'static void\n'
+    'wb_stop_xfers(struct uac2_rtd_params *prm, struct usb_ep *ep)\n'
+    '{\n'
+    '\tint i;\n'
+    '\n'
+    '\tfor (i = 0; i < USB_XFERS; i++) {\n'
+    '\t\tif (prm->ureq[i].req) {\n'
+    '\t\t\tusb_ep_dequeue(ep, prm->ureq[i].req);\n'
+    '\t\t\tusb_ep_free_request(ep, prm->ureq[i].req);\n'
+    '\t\t\tprm->ureq[i].req = NULL;\n'
+    '\t\t}\n'
+    '\t}\n'
+    '}\n',
+    'static void\n'
+    'wb_stop_xfers(struct uac2_rtd_params *prm, struct usb_ep *ep)\n'
+    '{\n'
+    '\tint i;\n'
+    '\n'
+    '\tfor (i = 0; i < USB_XFERS; i++) {\n'
+    '\t\tif (prm->ureq[i].req) {\n'
+    '\t\t\tusb_ep_dequeue(ep, prm->ureq[i].req);\n'
+    '\t\t\tusb_ep_free_request(ep, prm->ureq[i].req);\n'
+    '\t\t\tprm->ureq[i].req = NULL;\n'
+    '\t\t}\n'
+    '\t}\n'
+    '\t/* force re-enable on next alt1 so dwc2 ep state is clean; avoids\n'
+    '\t * underrun -> xrun: prepare -EIO after stop */\n'
+    '\tprm->ep_enabled = false;\n'
+    '}\n',
+    'underrun fix',
+)
+
 # ---------------------------------------------------------------- 6) descriptor arrays
 old_arr = '\t(struct usb_descriptor_header *)&in_fu_desc,\n'
 new_arr = ('\t(struct usb_descriptor_header *)&in_fu_desc,\n'
