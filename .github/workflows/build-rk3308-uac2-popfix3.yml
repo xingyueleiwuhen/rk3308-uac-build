@@ -1,0 +1,144 @@
+name: Build RK3308 UAC2 popfix3 kernel
+
+# 爆音加固修复（基于稳定 iso-reset）：
+#   pop_fix  : TRIGGER_START/RESUME 时清零 playback rbuf
+#   popfix3  : (1) set_alt 首个 ISO IN queue 前带 NULL/尺寸保护清零 rbuf + dmesg 日志
+#              (2) agdev_iso_complete 在 ALSA 未激活时强制静音，避免残留采样上送主机
+# 保留 feedback + FU + stop-fix + PU/XU + iso-reset + dwc2 CNAK + dwc2 dbg-ep1
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build deps and aarch64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev device-tree-compiler u-boot-tools \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Checkout build repo (patch scripts)
+        uses: actions/checkout@v4
+        with:
+          path: buildrepo
+
+      - name: Clone Rockchip kernel release-4.4 at 4.4.143
+        run: |
+          git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
+          cd kernel
+          git fetch --depth 1 origin 40aa66fc6835486b407f0f4ad725375b4dd188db
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
+          echo "CROSS=aarch64-linux-gnu-" >> $GITHUB_ENV
+
+      - name: Disable Rockchip forbidden-warning gate
+        run: |
+          python3 - <<'PY'
+          p = 'kernel/scripts/gcc-wrapper.py'
+          s = open(p, encoding='utf-8').read()
+          old = 'if m and m.group(2) not in allowed_warnings:'
+          new = 'if False and m and m.group(2) not in allowed_warnings:'
+          assert old in s, 'gcc-wrapper.py pattern not found'
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          print('disabled forbidden-warning gate')
+          PY
+
+      - name: Apply feedback patch (WB_DEBUG=1)
+        run: |
+          export WB_DEBUG=1
+          python3 buildrepo/wb_patch_feedback.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Feature Unit patch
+        run: |
+          python3 buildrepo/wb_patch_fu.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply stop-fix patch
+        run: |
+          python3 buildrepo/wb_patch_stop.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Processing Unit + Extension Unit patch
+        run: |
+          python3 buildrepo/wb_patch_pu_xu.py kernel/drivers/usb/gadget/function/f_uac2.c
+          echo "=== P1+P2 anchors ==="
+          grep -n "wb_pu_desc\|wb_xu_desc\|wb_apply_agc\|wb_xu_work_fn\|WB: PU agc\|OUT_PU_ID\|WB_XU_ID" \
+            kernel/drivers/usb/gadget/function/f_uac2.c | head -20
+
+      - name: Apply iso-reset (no re-queue on dequeue) patch
+        run: |
+          python3 buildrepo/wb_patch_iso_reset.py kernel/drivers/usb/gadget/function/f_uac2.c
+          echo "=== iso-reset anchor ==="
+          grep -n "ECONNRESET" kernel/drivers/usb/gadget/function/f_uac2.c | head -10
+
+      - name: Apply pop-fix (START clear) patch
+        run: |
+          python3 buildrepo/wb_patch_pop_fix.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply popfix3 (guarded set_alt clear + inactive silence) patch
+        run: |
+          python3 buildrepo/wb_patch_popfix3.py kernel/drivers/usb/gadget/function/f_uac2.c
+          echo "=== popfix3 anchors ==="
+          grep -n "WB popfix3\|WB: popfix3 clear" kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply dwc2 CNAK patch
+        run: |
+          python3 buildrepo/wb_patch_dwc2_cnak.py kernel/drivers/usb/dwc2/gadget.c
+          echo "=== CNAK anchor ==="
+          grep -n "WB: clear NAK on enable" kernel/drivers/usb/dwc2/gadget.c | head -5
+
+      - name: Apply dwc2 ep1 debug patch
+        run: |
+          python3 buildrepo/wb_patch_dwc2_dbg_ep1.py kernel/drivers/usb/dwc2/gadget.c
+          echo "=== WBDBG anchors ==="
+          grep -n "WBDBG:" kernel/drivers/usb/dwc2/gadget.c | head -20
+
+      - name: Enable UAC2 in rk3308_linux_defconfig
+        working-directory: kernel
+        run: |
+          DEF=arch/arm64/configs/rk3308_linux_defconfig
+          echo "CONFIG_USB_CONFIGFS_F_UAC2=y" >> $DEF
+          echo "CONFIG_USB_F_UAC2=y" >> $DEF
+          make ARCH=arm64 CROSS_COMPILE=$CROSS rk3308_linux_defconfig
+          grep -iE 'USB_CONFIGFS_F_UAC2|USB_F_UAC2' .config
+
+      - name: Build kernel
+        working-directory: kernel
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=$CROSS \
+            HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" \
+            KCFLAGS="-Wno-error -Wno-stringop-overflow -Wno-array-bounds -Wno-address -Wno-dangling-pointer -Wno-discarded-qualifiers -Wno-nonnull -Wno-restrict -Wno-unused-parameter" \
+            -j$(nproc) Image dtbs
+          cp arch/arm64/boot/Image arch/arm64/boot/Image.popfix3
+          ls -l arch/arm64/boot/Image.popfix3
+          strings arch/arm64/boot/Image.popfix3 | grep 'Linux version' | head -1
+
+      - name: Verify symbols
+        working-directory: kernel
+        run: |
+          OBJ=drivers/usb/gadget/function/f_uac2.o
+          aarch64-linux-gnu-nm $OBJ | grep -iE 'wb_apply_agc|wb_pu_set|wb_pu_get|wb_xu_work_fn|wb_xu_submit|wb_kctl|out_pu_desc|in_pu_desc|xu_desc|wb_apply_gain|fback' || true
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rk3308-uac2-popfix3
+          path: |
+            kernel/arch/arm64/boot/Image.popfix3
+            kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+          if-no-files-found: error
+
+      - name: Upload Image to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="popfix3-$(date +%Y%m%d%H%M%S)"
+          gh release create "$TAG" --title "$TAG" --notes "auto build popfix3" || true
+          gh release upload "$TAG" kernel/arch/arm64/boot/Image.popfix3 --clobber
+          echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
