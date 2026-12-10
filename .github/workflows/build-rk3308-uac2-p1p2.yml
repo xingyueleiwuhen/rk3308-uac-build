@@ -72,6 +72,11 @@ jobs:
           grep -n "WB: ep_enable\|WB: fifo\|WB: ep_disable" \
             kernel/drivers/usb/dwc2/gadget.c | head -10
 
+      - name: Apply dwc2 CNAK fix patch
+        run: |
+          python3 buildrepo/wb_patch_dwc2_cnak.py kernel/drivers/usb/dwc2/gadget.c
+          grep -n "WB: clear NAK on enable" kernel/drivers/usb/dwc2/gadget.c | head -5
+
       - name: Enable UAC2 in rk3308_linux_defconfig
         working-directory: kernel
         run: |
