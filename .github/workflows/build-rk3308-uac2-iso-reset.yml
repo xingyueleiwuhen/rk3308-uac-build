@@ -125,11 +125,11 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Image to release
-        working-directory: kernel
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           TAG="iso-reset-$(date +%Y%m%d%H%M%S)"
           gh release create "$TAG" --title "$TAG" --notes "auto build iso-reset" || true
-          gh release upload "$TAG" arch/arm64/boot/Image.iso-reset --clobber
+          gh release upload "$TAG" kernel/arch/arm64/boot/Image.iso-reset --clobber
           echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
