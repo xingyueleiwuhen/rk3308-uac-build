@@ -177,7 +177,7 @@ desc_block = (
     '\t__u8 iExtension;\n'
     '} __packed;\n'
     '\n'
-    'static struct wb_xu_desc xu_desc = {\n'
+    'static struct wb_xu_desc xu_desc __attribute__((unused)) = {\n'
     '\t.bLength = sizeof(struct wb_xu_desc),\n'
     '\t.bDescriptorType = USB_DT_CS_INTERFACE,\n'
     '\t.bDescriptorSubtype = UAC2_EXTENSION_UNIT_V2,\n'
@@ -206,10 +206,13 @@ s = once(
     '\t.bSourceID = USB_OUT_PU_ID,\n\t.bCSourceID = USB_OUT_CLK_ID,\n',
     'rewire out ot',
 )
+# XU descriptor is not exposed to the host (its private GUID broke
+# snd-usb-audio mixer parsing), so keep the OT linked to the PU directly.
+# Vendor requests still target entity 11 and are handled in afunc_setup.
 s = once(
     s,
     '\t.bSourceID = USB_IN_FU_ID,\n\t.bCSourceID = USB_IN_CLK_ID,\n',
-    '\t.bSourceID = WB_XU_ID,\n\t.bCSourceID = USB_IN_CLK_ID,\n',
+    '\t.bSourceID = USB_IN_PU_ID,\n\t.bCSourceID = USB_IN_CLK_ID,\n',
     'rewire in ot',
 )
 
@@ -218,8 +221,7 @@ s = once(
     s,
     '\t\t\t+ sizeof out_fu_desc + sizeof in_fu_desc,\n',
     '\t\t\t+ sizeof out_fu_desc + sizeof in_fu_desc\n'
-    '\t\t\t+ sizeof out_pu_desc + sizeof in_pu_desc\n'
-    '\t\t\t+ sizeof xu_desc,\n',
+    '\t\t\t+ sizeof out_pu_desc + sizeof in_pu_desc,\n',
     'wTotalLength',
 )
 
@@ -228,7 +230,7 @@ old_arr = '\t(struct usb_descriptor_header *)&in_fu_desc,\n'
 new_arr = ('\t(struct usb_descriptor_header *)&in_fu_desc,\n'
            '\t(struct usb_descriptor_header *)&out_pu_desc,\n'
            '\t(struct usb_descriptor_header *)&in_pu_desc,\n'
-           '\t(struct usb_descriptor_header *)&xu_desc,\n')
+)
 cnt = s.count(old_arr)
 if cnt != 2:
     raise SystemExit('ANCHOR FAIL [desc arrays] count=%d' % cnt)
@@ -374,7 +376,7 @@ xu_block = (
     '\t\t\tcontinue;\n'
     '\t\tmemset(&id, 0, sizeof(id));\n'
     '\t\tid.iface = SNDRV_CTL_ELEM_IFACE_MIXER;\n'
-    '\t\tstrlcpy(id.name, "ADC MIC Group 0 Left", sizeof(id.name));\n'
+    '\t\tstrlcpy(id.name, "ADC MIC Group 0 Left Volume", sizeof(id.name));\n'
     '\t\tif (snd_ctl_find_id(c, &id))\n'
     '\t\t\treturn c;\n'
     '\t}\n'
@@ -439,16 +441,16 @@ xu_block = (
     '\n'
     '\tswitch (sel) {\n'
     '\tcase 1:\t/* ADC MIC group analogue gain, 0..3 */\n'
-    '\t\tsnprintf(l, lsz, "ADC MIC Group %d Left", ch);\n'
-    '\t\tsnprintf(r, rsz, "ADC MIC Group %d Right", ch);\n'
+    '\t\tsnprintf(l, lsz, "ADC MIC Group %d Left Volume", ch);\n'
+    '\t\tsnprintf(r, rsz, "ADC MIC Group %d Right Volume", ch);\n'
     '\t\treturn 0;\n'
     '\tcase 2:\t/* ALC AGC level, 0..31 */\n'
-    '\t\tsnprintf(l, lsz, "ALC AGC Group %d Left", ch);\n'
-    '\t\tsnprintf(r, rsz, "ALC AGC Group %d Right", ch);\n'
+    '\t\tsnprintf(l, lsz, "ALC AGC Group %d Left Volume", ch);\n'
+    '\t\tsnprintf(r, rsz, "ALC AGC Group %d Right Volume", ch);\n'
     '\t\treturn 0;\n'
     '\tcase 3:\t/* DAC output volume, 0..30 (channel ignored) */\n'
-    '\t\tstrlcpy(l, "DAC HPOUT Volume", lsz);\n'
-    '\t\tr[0] = 0;\n'
+    '\t\tstrlcpy(l, "DAC HPOUT Left Volume", lsz);\n'
+    '\t\tstrlcpy(r, "DAC HPOUT Right Volume", rsz);\n'
     '\t\treturn 0;\n'
     '\tdefault:\n'
     '\t\treturn -EINVAL;\n'
