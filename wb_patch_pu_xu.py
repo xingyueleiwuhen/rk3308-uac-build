@@ -358,8 +358,9 @@ xu_block = (
     '\n'
     'static struct wb_xu_state wb_xu;\n'
     'static struct snd_card *wb_codec_card;\n'
-    'static struct work_struct wb_xu_work;\n'
+    'static struct delayed_work wb_xu_work;\n'
     'static bool wb_xu_need_refresh;\n'
+    'static int wb_xu_retry;\n'
     '\n'
     'static struct snd_card *wb_find_codec_card(void)\n'
     '{\n'
@@ -486,9 +487,16 @@ xu_block = (
     '\n'
     '\tcard = wb_find_codec_card();\n'
     '\tif (!card) {\n'
-    '\t\tpr_info("WB: XU no codec card found\\n");\n'
+    '\t\t/* gadget bind can run before the codec card registers */\n'
+    '\t\tif (wb_xu_retry++ < 40) {\n'
+    '\t\t\tschedule_delayed_work(&wb_xu_work, msecs_to_jiffies(500));\n'
+    '\t\t\treturn;\n'
+    '\t\t}\n'
+    '\t\tpr_info("WB: XU no codec card found (gave up after %d tries)\\n",\n'
+    '\t\t\twb_xu_retry);\n'
     '\t\treturn;\n'
     '\t}\n'
+    '\twb_xu_retry = 0;\n'
     '\twb_codec_card = card;\n'
     '\n'
     '\tif (wb_xu_need_refresh) {\n'
@@ -530,7 +538,7 @@ xu_block = (
     '\t\treturn;\n'
     '\twb_xu.val[sel - 1][ch] = (u8)val;\n'
     '\twb_xu.dirty[sel - 1][ch] = 1;\n'
-    '\tschedule_work(&wb_xu_work);\n'
+    '\tschedule_delayed_work(&wb_xu_work, 0);\n'
     '}\n'
     '\n'
 )
@@ -873,8 +881,9 @@ s = once(
     '\tmemset(&wb_xu, 0, sizeof(wb_xu));\n'
     '\twb_codec_card = NULL;\n'
     '\twb_xu_need_refresh = true;\n'
-    '\tINIT_WORK(&wb_xu_work, wb_xu_work_fn);\n'
-    '\tschedule_work(&wb_xu_work);\n',
+    '\twb_xu_retry = 0;\n'
+    '\tINIT_DELAYED_WORK(&wb_xu_work, wb_xu_work_fn);\n'
+    '\tschedule_delayed_work(&wb_xu_work, msecs_to_jiffies(500));\n',
     'bind init',
 )
 
@@ -884,7 +893,8 @@ s = once(
     '#include <sound/core.h>\n',
     '#include <sound/core.h>\n'
     '#include <sound/control.h>\n'
-    '#include <linux/workqueue.h>\n',
+    '#include <linux/workqueue.h>\n'
+    '#include <linux/jiffies.h>\n',
     'includes',
 )
 
