@@ -58,8 +58,10 @@ static void wb_iso_tick(struct uac2_rtd_params *prm, int status,
 
 ANCHOR_FUNC = 'static void\nagdev_iso_complete(struct usb_ep *ep, struct usb_request *req)\n'
 
-ANCHOR_CALL = '\tstruct snd_uac2_chip *uac2 = prm->uac2;\n'
-CALL_BLOCK = ('\tstruct snd_uac2_chip *uac2 = prm->uac2;\n'
+ANCHOR_CALL = ('\tstruct uac2_rtd_params *prm = ur->pp;\n'
+               '\tstruct snd_uac2_chip *uac2 = prm->uac2;\n')
+CALL_BLOCK = ('\tstruct uac2_rtd_params *prm = ur->pp;\n'
+              '\tstruct snd_uac2_chip *uac2 = prm->uac2;\n'
               '\n\t/* WB: isoc watch */\n'
               '\twb_iso_tick(prm, status, req);\n')
 
