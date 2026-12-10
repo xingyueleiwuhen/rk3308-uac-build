@@ -1,4 +1,8 @@
-name: Build RK3308 UAC2 (rk3308nak NAK-storm fix)
+name: Build RK3308 UAC2 (iso-reset + rk3308nak NAK-storm fix)
+
+# Base: iso-reset full f_uac2 chain + dwc2 CNAK + dbg-ep1
+# Plus: Rockchip 15b317ff - disable NAK interrupt after first ISOC IN token
+#       when GHWCFG2_MULTI_PROC_INT is not supported (RK3308), to avoid NAK storm.
 
 on:
   workflow_dispatch:
@@ -44,10 +48,40 @@ jobs:
           print('disabled forbidden-warning gate')
           PY
 
-      - name: Install RK3308 NAK-disable patched dwc2_gadget.c
+      - name: Apply feedback patch (WB_DEBUG=1)
         run: |
-          cp buildrepo/dwc2_gadget.c kernel/drivers/usb/dwc2/gadget.c
-          grep -c "WB: RK3308" kernel/drivers/usb/dwc2/gadget.c
+          export WB_DEBUG=1
+          python3 buildrepo/wb_patch_feedback.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Feature Unit patch
+        run: |
+          python3 buildrepo/wb_patch_fu.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply stop-fix patch
+        run: |
+          python3 buildrepo/wb_patch_stop.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Processing Unit + Extension Unit patch
+        run: |
+          python3 buildrepo/wb_patch_pu_xu.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply iso-reset (no re-queue on dequeue) patch
+        run: |
+          python3 buildrepo/wb_patch_iso_reset.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply dwc2 CNAK patch
+        run: |
+          python3 buildrepo/wb_patch_dwc2_cnak.py kernel/drivers/usb/dwc2/gadget.c
+
+      - name: Apply dwc2 ep1 debug patch
+        run: |
+          python3 buildrepo/wb_patch_dwc2_dbg_ep1.py kernel/drivers/usb/dwc2/gadget.c
+
+      - name: Apply RK3308 NAK-disable patch (15b317ff)
+        run: |
+          python3 buildrepo/wb_patch_rk3308_nak.py kernel/drivers/usb/dwc2/gadget.c
+          echo "=== NAK patch anchors ==="
+          grep -n "WB: RK3308\|DIEPMSK_NAKMSK" kernel/drivers/usb/dwc2/gadget.c | head -20
 
       - name: Enable UAC2 in rk3308_linux_defconfig
         working-directory: kernel
@@ -84,6 +118,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           TAG="rk3308nak-$(date +%Y%m%d%H%M%S)"
-          gh release create "$TAG" --title "$TAG" --notes "auto build rk3308nak NAK-storm fix" || true
+          gh release create "$TAG" --title "$TAG" --notes "auto build iso-reset base + rk3308nak NAK-storm fix" || true
           gh release upload "$TAG" kernel/arch/arm64/boot/Image.rk3308nak --clobber
           echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
