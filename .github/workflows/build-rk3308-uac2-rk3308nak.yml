@@ -1,0 +1,34 @@
+name: Build RK3308 UAC2 (rk3308nak NAK-storm fix)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 python3-pip build-essential bc flex bison libssl-dev libelf-dev dwarves gcc-aarch64-linux-gnu bc rsync kmod cpio
+
+      - name: Build
+        run: |
+          set -euxo pipefail
+          python3 wb_patch_pu_xu.py
+          python3 wb_patch_rk3308_nak.py dwc2_gadget.c
+          mkdir -p out
+          cp Image out/Image.rk3308nak
+          sha256sum out/Image.rk3308nak > out/Image.rk3308nak.sha256
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rk3308nak-${{ github.run_id }}
+          name: rk3308nak-${{ github.run_id }}
+          files: out/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
