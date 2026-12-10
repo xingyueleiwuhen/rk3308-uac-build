@@ -10,6 +10,9 @@ name: Build RK3308 UAC2 dbg-ep1 kernel
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -120,3 +123,12 @@ jobs:
             kernel/arch/arm64/boot/Image.iso-reset
             kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
           if-no-files-found: error
+
+      - name: Upload Image to release
+        working-directory: kernel
+        env:/n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="iso-reset-$(date +%Y%m%d%H%M%S)"
+          gh release create "$TAG" --title "$TAG" --notes "auto build iso-reset" || true
+          gh release upload "$TAG" arch/arm64/boot/Image.iso-reset --clobber
+          echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
