@@ -1,0 +1,175 @@
+name: Build RK3308 UAC2 PMIC + as9067 LED/key driver kernel
+
+# 目的：在已稳定的 PMIC 内核基线上，补回原厂 as9067(ATS9607) 触摸按键/LED 驱动。
+#
+# 根因（本机只读取证得出）：
+#   1. 官方 Rockchip 内核完全没有 as9067 驱动 -> /sys/as9067/as9067_dbg 不存在，
+#      /etc/init.d/S11led 无法控制 LED；m1-touch-key 输入设备也不存在 -> 按键失效。
+#   2. 原厂 dtb 的 LDO_REG4 只有名字和电压范围，没有 regulator-always-on，
+#      也没有 DT consumer。一旦打开 CONFIG_MFD_RK808，regulator core 会在
+#      regulator_disable_unused() 里把 ldo4 关掉 -> 芯片掉电 -> i2c 0x11 不应答。
+#      原厂内核没编 regulator 驱动，各路保持 bootloader 状态，所以原来一直是开的。
+#
+# 本工作流做的事：
+#   - 保持 pmic 基线全部补丁不变（xfers8 / isoc-watch / storm / flushwait / CNAK ...）
+#   - 新增 drivers/misc/as9067.c：probe 先认领并打开 ldo4，再写 0x33=1 唤醒芯片，
+#     读 0x25 版本校验，创建 /sys/as9067/as9067_dbg（w/r 十六进制寄存器透传）
+#   - 新增 CONFIG_AS9067=y
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build deps and aarch64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev device-tree-compiler u-boot-tools \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Checkout build repo (patch scripts)
+        uses: actions/checkout@v4
+        with:
+          path: buildrepo
+
+      - name: Clone Rockchip kernel release-4.4 at 4.4.143
+        run: |-
+          git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
+          cd kernel
+          git fetch --depth 1 origin 40aa66fc6835486b407f0f4ad725375b4dd188db
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
+          echo "CROSS=aarch64-linux-gnu-" >> $GITHUB_ENV
+
+      - name: Disable Rockchip forbidden-warning gate
+        run: |-
+          python3 - <<'PY'
+          p = 'kernel/scripts/gcc-wrapper.py'
+          s = open(p, encoding='utf-8').read()
+          old = 'if m and m.group(2) not in allowed_warnings:'
+          new = 'if False and m and m.group(2) not in allowed_warnings:'
+          assert old in s, 'gcc-wrapper.py pattern not found'
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          print('disabled forbidden-warning gate')
+          PY
+
+      - name: Apply feedback patch (WB_DEBUG=1)
+        run: |-
+          export WB_DEBUG=1
+          python3 buildrepo/wb_patch_feedback.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Feature Unit patch
+        run: python3 buildrepo/wb_patch_fu.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply stop-fix patch
+        run: python3 buildrepo/wb_patch_stop.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Processing Unit + Extension Unit patch
+        run: python3 buildrepo/wb_patch_pu_xu.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply iso-reset (no re-queue on dequeue) patch
+        run: python3 buildrepo/wb_patch_iso_reset.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply xfers8 patch (root cause fix)
+        run: |-
+          python3 buildrepo/wb_patch_xfers8.py kernel/drivers/usb/gadget/function/f_uac2.c 8
+          echo "=== xfers8 anchors ==="
+          grep -n "WB: xfers8\|#define USB_XFERS" kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply isoc-watch patch (freeze forensics)
+        run: |-
+          python3 buildrepo/wb_patch_isoc_watch.py kernel/drivers/usb/gadget/function/f_uac2.c
+          echo "=== isoc-watch anchors ==="
+          grep -n "WBISO\|wb_iso_tick\|jiffies.h" kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply dwc2 CNAK patch
+        run: |-
+          python3 buildrepo/wb_patch_dwc2_cnak.py kernel/drivers/usb/dwc2/gadget.c
+          grep -n "WB: clear NAK on enable" kernel/drivers/usb/dwc2/gadget.c | head -5
+
+      - name: Apply dwc2 ep1 debug patch
+        run: |-
+          python3 buildrepo/wb_patch_dwc2_dbg_ep1.py kernel/drivers/usb/dwc2/gadget.c
+          grep -c "WBDBG:" kernel/drivers/usb/dwc2/gadget.c
+
+      - name: Apply dwc2 EPDisbld storm fix
+        run: |-
+          python3 buildrepo/wb_patch_dwc2_storm.py kernel/drivers/usb/dwc2/gadget.c
+          echo "=== storm anchors ==="
+          grep -n "WB: epdisbld storm\|printk_ratelimited" kernel/drivers/usb/dwc2/gadget.c | head -10
+
+      - name: Apply dwc2 TX FIFO flush wait fix
+        run: |-
+          python3 buildrepo/wb_patch_dwc2_flushwait.py kernel/drivers/usb/dwc2/gadget.c
+          echo "=== flushwait anchors ==="
+          grep -n "WB: flushwait\|wb_flush_wait" kernel/drivers/usb/dwc2/gadget.c | head -8
+
+      - name: Enable UAC2 + PMIC + as9067 in rk3308_linux_defconfig
+        working-directory: kernel
+        run: |-
+          DEF=arch/arm64/configs/rk3308_linux_defconfig
+          echo "CONFIG_USB_CONFIGFS_F_UAC2=y" >> $DEF
+          echo "CONFIG_USB_F_UAC2=y" >> $DEF
+          echo "CONFIG_MFD_RK808=y" >> $DEF
+          echo "CONFIG_REGULATOR_RK808=y" >> $DEF
+          make ARCH=arm64 CROSS_COMPILE=$CROSS rk3308_linux_defconfig
+          grep -iE 'USB_CONFIGFS_F_UAC2|USB_F_UAC2|MFD_RK808|REGULATOR_RK808' .config
+
+      - name: Add as9067 driver to tree
+        working-directory: kernel
+        run: |-
+          python3 buildrepo/wb_add_as9067.py "$PWD" "$PWD/arch/arm64/configs/rk3308_linux_defconfig" "$PWD/../buildrepo/wb_as9067.c"
+          echo "=== Kconfig tail ==="
+          tail -12 drivers/misc/Kconfig
+          echo "=== Makefile tail ==="
+          tail -4 drivers/misc/Makefile
+          echo "=== defconfig grep ==="
+          grep -n "CONFIG_AS9067" arch/arm64/configs/rk3308_linux_defconfig
+          make ARCH=arm64 CROSS_COMPILE=$CROSS rk3308_linux_defconfig
+          grep -n "CONFIG_AS9067\|CONFIG_REGMAP_I2C" .config
+
+      - name: Build kernel
+        working-directory: kernel
+        run: |-
+          make ARCH=arm64 CROSS_COMPILE=$CROSS \
+            HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" \
+            KCFLAGS="-Wno-error -Wno-stringop-overflow -Wno-array-bounds -Wno-address -Wno-dangling-pointer -Wno-discarded-qualifiers -Wno-nonnull -Wno-restrict -Wno-unused-parameter" \
+            -j$(nproc) Image dtbs
+          cp arch/arm64/boot/Image arch/arm64/boot/Image.led
+          ls -l arch/arm64/boot/Image.led
+          strings arch/arm64/boot/Image.led | grep 'Linux version' | head -1
+
+      - name: Verify as9067 driver is built in
+        working-directory: kernel
+        run: |-
+          ls -l drivers/misc/as9067.o
+          aarch64-linux-gnu-nm drivers/misc/as9067.o | grep -iE 'as9067_probe|as9067_dbg'
+          echo "--- strings in Image ---"
+          strings arch/arm64/boot/Image.led | grep -c 'as9067 version is match' || true
+          strings arch/arm64/boot/Image.led | grep -c 'as9067_dbg' || true
+          aarch64-linux-gnu-nm vmlinux | grep -i ' as9067_'
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rk3308-uac2-led
+          path: |
+            kernel/arch/arm64/boot/Image.led
+          if-no-files-found: error
+
+      - name: Upload Image to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |-
+          TAG="led-$(date +%Y%m%d%H%M%S)"
+          gh release create "$TAG" --title "$TAG" --notes "PMIC + as9067(ATS9607) LED/key driver, ldo4 kept enabled" || true
+          gh release upload "$TAG" kernel/arch/arm64/boot/Image.led --clobber
+          echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
