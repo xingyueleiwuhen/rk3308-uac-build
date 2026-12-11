@@ -125,7 +125,10 @@ jobs:
       - name: Add as9067 driver to tree
         working-directory: kernel
         run: |-
-          python3 buildrepo/wb_add_as9067.py "$PWD" "$PWD/arch/arm64/configs/rk3308_linux_defconfig" "$PWD/../buildrepo/wb_as9067.c"
+          python3 "$GITHUB_WORKSPACE/buildrepo/wb_add_as9067.py" \
+            "$GITHUB_WORKSPACE/kernel" \
+            "$GITHUB_WORKSPACE/kernel/arch/arm64/configs/rk3308_linux_defconfig" \
+            "$GITHUB_WORKSPACE/buildrepo/wb_as9067.c"
           echo "=== Kconfig tail ==="
           tail -12 drivers/misc/Kconfig
           echo "=== Makefile tail ==="
