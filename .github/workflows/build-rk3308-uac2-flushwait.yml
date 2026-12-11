@@ -1,0 +1,162 @@
+name: Build RK3308 UAC2 xfers8 + isoc-watch + storm + flushwait kernel
+
+# 目的：修双向并发卡死，同时保证「如果还挂」也能留下死前最后一行。
+#
+# 变更（在 iso-reset 稳定基线上只加两项）：
+#   1. wb_patch_xfers8.py   : f_uac2.c USB_XFERS 2 -> 8
+#      依据：Linux-USB ML，Pavel Hofman，同 RK3308 / 纯 f_uac2 / kernel 6.6.2，
+#            自述 "req_number 2->8 后双向 125us 微帧稳定"。48kHz = 125us/包，
+#            2 个请求只覆盖 250us，双向并发必见底 -> ISO-OUT 停用 -> Rx FIFO
+#            队头阻塞 EP0 -> usb_set_interface failed (-110) -> 只能断电。
+#   2. wb_patch_isoc_watch.py : f_uac2 侧 1Hz 心跳 (WBISO)，printk 打印
+#      方向/status/actual/idle 请求数；USB 队列失败打印 errno。
+#      纯打印，不改行为。冻结时串口最后一行即可定位到状态。
+#
+# 不使用：popfix2/popfix3（已证伪）、rk3308nak NAK-disable（已证无效，另加变量）。
+# 保留：iso-reset（防 UAF panic）、FU/PU/XU（mixer 控件）、stop-fix、dwc2 CNAK、dbg-ep1。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build deps and aarch64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev device-tree-compiler u-boot-tools \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Checkout build repo (patch scripts)
+        uses: actions/checkout@v4
+        with:
+          path: buildrepo
+
+      - name: Clone Rockchip kernel release-4.4 at 4.4.143
+        run: |
+          git clone --depth 1 -b release-4.4 https://github.com/rockchip-linux/kernel.git kernel
+          cd kernel
+          git fetch --depth 1 origin 40aa66fc6835486b407f0f4ad725375b4dd188db
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
+          echo "CROSS=aarch64-linux-gnu-" >> $GITHUB_ENV
+
+      - name: Disable Rockchip forbidden-warning gate
+        run: |
+          python3 - <<'PY'
+          p = 'kernel/scripts/gcc-wrapper.py'
+          s = open(p, encoding='utf-8').read()
+          old = 'if m and m.group(2) not in allowed_warnings:'
+          new = 'if False and m and m.group(2) not in allowed_warnings:'
+          assert old in s, 'gcc-wrapper.py pattern not found'
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          print('disabled forbidden-warning gate')
+          PY
+
+      - name: Apply feedback patch (WB_DEBUG=1)
+        run: |
+          export WB_DEBUG=1
+          python3 buildrepo/wb_patch_feedback.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Feature Unit patch
+        run: |
+          python3 buildrepo/wb_patch_fu.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply stop-fix patch
+        run: |
+          python3 buildrepo/wb_patch_stop.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Processing Unit + Extension Unit patch
+        run: |
+          python3 buildrepo/wb_patch_pu_xu.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply iso-reset (no re-queue on dequeue) patch
+        run: |
+          python3 buildrepo/wb_patch_iso_reset.py kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply xfers8 patch (root cause fix)
+        run: |
+          python3 buildrepo/wb_patch_xfers8.py kernel/drivers/usb/gadget/function/f_uac2.c 8
+          echo "=== xfers8 anchors ==="
+          grep -n "WB: xfers8\|#define USB_XFERS" kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply isoc-watch patch (freeze forensics)
+        run: |
+          python3 buildrepo/wb_patch_isoc_watch.py kernel/drivers/usb/gadget/function/f_uac2.c
+          echo "=== isoc-watch anchors ==="
+          grep -n "WBISO\|wb_iso_tick\|jiffies.h" kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply dwc2 CNAK patch
+        run: |
+          python3 buildrepo/wb_patch_dwc2_cnak.py kernel/drivers/usb/dwc2/gadget.c
+          grep -n "WB: clear NAK on enable" kernel/drivers/usb/dwc2/gadget.c | head -5
+
+      - name: Apply dwc2 ep1 debug patch
+        run: |
+          python3 buildrepo/wb_patch_dwc2_dbg_ep1.py kernel/drivers/usb/dwc2/gadget.c
+          grep -c "WBDBG:" kernel/drivers/usb/dwc2/gadget.c
+
+      - name: Apply dwc2 EPDisbld storm fix
+        run: |
+          python3 buildrepo/wb_patch_dwc2_storm.py kernel/drivers/usb/dwc2/gadget.c
+          echo "=== storm anchors ==="
+          grep -n "WB: epdisbld storm\|printk_ratelimited" kernel/drivers/usb/dwc2/gadget.c | head -10
+
+      - name: Apply dwc2 TX FIFO flush wait fix
+        run: |
+          python3 buildrepo/wb_patch_dwc2_flushwait.py kernel/drivers/usb/dwc2/gadget.c
+          echo "=== flushwait anchors ==="
+          grep -n "WB: flushwait\|wb_flush_wait" kernel/drivers/usb/dwc2/gadget.c | head -8
+
+      - name: Enable UAC2 in rk3308_linux_defconfig
+        working-directory: kernel
+        run: |
+          DEF=arch/arm64/configs/rk3308_linux_defconfig
+          echo "CONFIG_USB_CONFIGFS_F_UAC2=y" >> $DEF
+          echo "CONFIG_USB_F_UAC2=y" >> $DEF
+          make ARCH=arm64 CROSS_COMPILE=$CROSS rk3308_linux_defconfig
+          grep -iE 'USB_CONFIGFS_F_UAC2|USB_F_UAC2' .config
+
+      - name: Build kernel
+        working-directory: kernel
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=$CROSS \
+            HOSTCFLAGS="-fcommon" HOSTLDFLAGS="-fcommon" \
+            KCFLAGS="-Wno-error -Wno-stringop-overflow -Wno-array-bounds -Wno-address -Wno-dangling-pointer -Wno-discarded-qualifiers -Wno-nonnull -Wno-restrict -Wno-unused-parameter" \
+            -j$(nproc) Image dtbs
+          cp arch/arm64/boot/Image arch/arm64/boot/Image.flushwait
+          ls -l arch/arm64/boot/Image.flushwait
+          strings arch/arm64/boot/Image.flushwait | grep 'Linux version' | head -1
+
+      - name: Verify symbols and literals
+        working-directory: kernel
+        run: |
+          OBJ=drivers/usb/gadget/function/f_uac2.o
+          aarch64-linux-gnu-nm $OBJ | grep -iE 'wb_iso_tick|wb_apply_gain|wb_apply_agc' || true
+          echo "--- WBISO string present? ---"
+          strings $OBJ | grep -c 'WBISO' || true
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rk3308-uac2-flushwait
+          path: |
+            kernel/arch/arm64/boot/Image.flushwait
+            kernel/arch/arm64/boot/dts/rockchip/rk3308-evb-amic-v11.dtb
+          if-no-files-found: error
+
+      - name: Upload Image to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="flushwait-$(date +%Y%m%d%H%M%S)"
+          gh release create "$TAG" --title "$TAG" --notes "xfers8 + isoc-watch + storm + flushwait" || true
+          gh release upload "$TAG" kernel/arch/arm64/boot/Image.flushwait --clobber
+          echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
