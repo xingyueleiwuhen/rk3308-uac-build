@@ -23,14 +23,34 @@ import sys
 
 KCONFIG_ENTRY = """
 config AS9067
-	tristate "Minimal ATS9607 (as9067) touch-key/LED controller"
+	tristate "A1semi AS9067D touch-key/LED controller"
 	depends on I2C
 	select REGMAP_I2C
 	help
-	  Minimal compatible driver for the ATS9607 touch-key and LED
+	  Compatible driver for the A1semi AS9067D touch-key and LED
 	  controller used on the RK3308 M1 board (compatible "dhd-as9067").
-	  Exposes /sys/as9067/as9067_dbg with "w <reg> <val>" / "r <reg>".
+	  Exposes /sys/as9067/as9067_dbg, m1-touch-key input and m1_led1..8.
 """
+
+# kernel options required by the full as9067 driver (input + LED class)
+REQUIRED_CONFIGS = [
+	"CONFIG_INPUT=y",
+	"CONFIG_LEDS_CLASS=y",
+	"CONFIG_REGMAP_I2C=y",
+]
+
+def ensure_configs(defconfig_path):
+	text = read(defconfig_path)
+	added = []
+	for line in REQUIRED_CONFIGS:
+		key = line.split('=')[0]
+		if key + '=' not in text:
+			if not text.endswith('\n'):
+				text += '\n'
+			text += line + '\n'
+			added.append(line)
+	write(defconfig_path, text)
+	return added
 
 MAKEFILE_LINE = "obj-$(CONFIG_AS9067)\t+= as9067.o\n"
 
@@ -88,6 +108,10 @@ def main():
     else:
         print('Makefile: already present')
 
+    added = ensure_configs(defconfig)
+    for line in added:
+        print('defconfig: added %s' % line)
+
     text = read(defconfig)
     if 'CONFIG_AS9067=y' not in text:
         if not text.endswith('\n'):
@@ -96,7 +120,7 @@ def main():
         write(defconfig, text)
         print('defconfig: CONFIG_AS9067=y')
     else:
-        print('defconfig: already present')
+        print('defconfig: CONFIG_AS9067 already present')
 
     print('done')
     return 0
