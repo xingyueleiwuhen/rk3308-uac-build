@@ -110,6 +110,13 @@ jobs:
           python3 buildrepo/wb_patch_dwc2_flushwait.py kernel/drivers/usb/dwc2/gadget.c
           echo "=== flushwait anchors ==="
           grep -n "WB: flushwait\|wb_flush_wait" kernel/drivers/usb/dwc2/gadget.c | head -8
+      - name: Silence high-rate debug prints (WBISO + EPDisbld)
+        run: |-
+          python3 buildrepo/wb_patch_silence.py \
+            kernel/drivers/usb/gadget/function/f_uac2.c \
+            kernel/drivers/usb/dwc2/gadget.c
+          echo "=== silence anchors ==="
+          grep -n "WB: silence" kernel/drivers/usb/gadget/function/f_uac2.c kernel/drivers/usb/dwc2/gadget.c
 
       - name: Enable UAC2 + PMIC + as9067 in rk3308_linux_defconfig
         working-directory: kernel
