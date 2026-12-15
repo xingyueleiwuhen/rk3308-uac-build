@@ -81,5 +81,27 @@ new_block = '''\tif (dir_in) {
 if s.count(old_block) != 1:
     raise SystemExit('ERROR: dir_in isoc block count=%d' % s.count(old_block))
 s = s.replace(old_block, new_block, 1)
+
+# Unmask the endpoint interrupt whenever a new request is queued: the storm
+# patch masks EPINT when the queue drains, and for isoc IN the first request
+# (target_frame INITIAL) does not go through start_req(), so without this the
+# endpoint stays interrupt-masked and streaming deadlocks after alt1.
+q_anchor = ('\tfirst = list_empty(&hs_ep->queue);\n'
+            '\tlist_add_tail(&hs_req->queue, &hs_ep->queue);\n'
+            '\n'
+            '\tif (first) {\n')
+if s.count(q_anchor) != 1:
+    raise SystemExit('ERROR: ep_queue list anchor count=%d' % s.count(q_anchor))
+q_new = ('\tfirst = list_empty(&hs_ep->queue);\n'
+         '\tlist_add_tail(&hs_req->queue, &hs_ep->queue);\n'
+         '\n'
+         '\t/* WB Stage1d: iso-in EPDISBLD guard - make sure a queued request\n'
+         '\t * wakes the endpoint even if EPINT was masked when queue was empty.\n'
+         '\t */\n'
+         '\tif (hs_ep->isochronous && hs_ep->dir_in)\n'
+         '\t\tdwc2_hsotg_ctrl_epint(hs, hs_ep->index, 1, 1);\n'
+         '\n'
+         '\tif (first) {\n')
+s = s.replace(q_anchor, q_new, 1)
 open(path, 'w', encoding='utf-8', newline='').write(s)
 print('OK: dwc2 iso-in EPDISBLD guard installed')
