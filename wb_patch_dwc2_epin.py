@@ -1,19 +1,38 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""WB Stage1d: stop isoc-IN EPDISBLD from prematurely retiring the active request.
+"""WB Stage1d v2: isoc-IN EPDISBLD handling driven by real transfer progress.
 
-Measured on RK3308: host capture runs one isoc IN packet per 1ms (ep3in,
-bInterval=4), yet dwc2 raises EPDISBLD on ep3in ~3970/s and the handler calls
-dwc2_hsotg_complete_in() each time. Every call advances the gadget ALSA hw_ptr
-by a full request (192B), so card2 playback is consumed ~5x realtime and the
-host receives 1ms slices with 4ms skipped.
+History / measurements on RK3308 (dwc2, kernel 4.4.143):
 
-Fix: for isoc IN, EPDISBLD must not complete an in-flight request; real
-completions arrive via XFERCOMPL. If no request is active, kick the queue.
-Runtime switch wb_iso_in_epdis_skip (default 1; 0 keeps legacy behaviour).
-Also because hs_epin_desc is switched to bInterval=1, the EPDISBLD storm
-should drop to the real packet rate; this guard prevents double-completion
-when XFERCOMPL and EPDISBLD are reported together.
+v1 (skip=1) simply ignored EPDISBLD while a request was active. That kept the
+old EPDISBLD storm (bInterval=4 -> 192B packets) from double-completing a
+request, but once hs_epin_desc.bInterval=1 was in place the storm was gone
+(only a rare EPDISBLD now), and ignoring it deadlocks the endpoint:
+
+  - core completes an isoc-IN transfer (DMA 24B -> DIEPDMA+24, DIEPTSIZ.XFERSIZE=0)
+    and clears EPENA; or INCOMPL_SOIN (missed/corrupted microframe token) makes
+    the driver SNAK+EPDIS the endpoint while XFERSIZE still holds the request.
+  - EPDISBLD arrives with hs_ep->req still pointing at the head request.
+    v1 saw hs_ep->req != NULL, returned, left EPENA=0 forever: all 8 f_uac2
+    requests stay queued with status -EINPROGRESS and host capture hw_ptr
+    freezes (observed: host pcm0c hw_ptr stuck, card2 pcm0p hw_ptr=0
+    appl_ptr=192 on every subsequent open).
+
+v2 rule for isoc IN EPDISBLD (wb_iso_in_epdis_skip=1):
+  1. If EPENA is already set, XFERCOMPL handled the completion and re-armed the
+     next request in this same interrupt -> nothing to do.
+  2. If there is no active request (hs_ep->req == NULL): start next queued
+     request (or keep the empty-queue epint mask from the storm patch).
+  3. If active: read DIEPTSIZ.XFERSIZE:
+       - xfersize < size_loaded  -> the request moved data (or was fully sent
+         to the FIFO): flush TX FIFO and retire it via complete_in(), which
+         requeues and arms the next request.
+       - xfersize == size_loaded -> nothing moved yet (endpoint disabled before
+         the packet went out): flush, clear hs_ep->req and re-arm the same
+         head request with a fresh target frame.
+  Every event is counted and rate-limit printed so the real rate stays visible.
+
+wb_iso_in_epdis_skip=0 keeps the legacy unconditional complete_in() path.
 """
 import sys
 
@@ -28,7 +47,7 @@ inc_anchor = '#include "hw.h"\n'
 if s.count(inc_anchor) != 1:
     raise SystemExit('ERROR: hw.h include anchor count=%d' % s.count(inc_anchor))
 inc_new = ('#include "hw.h"\n\n'
-           '/* ' + MARK + ': 0=legacy complete_in, 1=skip complete_in for active request */\n'
+           '/* ' + MARK + ': 0=legacy complete_in, 1=progress-based isoc-in EPDISBLD */\n'
            'static int wb_iso_in_epdis_skip = 1;\n'
            'module_param(wb_iso_in_epdis_skip, int, 0644);\n')
 s = s.replace(inc_anchor, inc_new, 1)
@@ -64,11 +83,45 @@ new_block = '''\tif (dir_in) {
 \t\t\t\treturn;
 \t\t\t}
 \t\t\tif (wb_iso_in_epdis_skip) {
-\t\t\t\t/* WB Stage1d: iso-in EPDISBLD guard - never retire an
-\t\t\t\t * in-flight request here; XFERCOMPL does real completions.
+\t\t\t\t/* WB Stage1d v2: iso-in EPDISBLD - decide by real
+\t\t\t\t * transfer progress instead of blindly ignoring or
+\t\t\t\t * blindly completing. See header comment.
 \t\t\t\t */
-\t\t\t\tif (!hs_ep->req)
+\t\t\t\tu32 wb_epsize = dwc2_readl(hsotg->regs + DIEPTSIZ(idx));
+\t\t\t\tu32 wb_xfersize = DXEPTSIZ_XFERSIZE_GET(wb_epsize);
+\t\t\t\tstatic unsigned long wb_epd_iso_cnt;
+
+\t\t\t\twb_epd_iso_cnt++;
+\t\t\t\tif ((u32)epctl & DXEPCTL_EPENA) {
+\t\t\t\t\t/* XFERCOMPL already retired the request and
+\t\t\t\t\t * re-armed the next one in this same int.
+\t\t\t\t\t */
+\t\t\t\t\treturn;
+\t\t\t\t}
+\t\t\t\tif (!hs_ep->req) {
+\t\t\t\t\tprintk_ratelimited(KERN_INFO
+\t\t\t\t\t\t"WB: epdisbld_iso_in ep=%s no-req rearm cnt=%lu\\n",
+\t\t\t\t\t\ths_ep->name, wb_epd_iso_cnt);
 \t\t\t\t\tdwc2_gadget_start_next_request(hs_ep);
+\t\t\t\t\treturn;
+\t\t\t\t}
+\t\t\t\tprintk_ratelimited(KERN_INFO
+\t\t\t\t\t"WB: epdisbld_iso_in ep=%s xfersize=%u loaded=%u cnt=%lu\\n",
+\t\t\t\t\ths_ep->name, wb_xfersize,
+\t\t\t\t\ths_ep->size_loaded, wb_epd_iso_cnt);
+\t\t\t\tif (wb_xfersize < hs_ep->size_loaded ||
+\t\t\t\t    !hs_ep->size_loaded) {
+\t\t\t\t\t/* data moved (or zero-length req): retire */
+\t\t\t\t\tdwc2_hsotg_txfifo_flush(hsotg,
+\t\t\t\t\t\ths_ep->fifo_index);
+\t\t\t\t\tdwc2_hsotg_complete_in(hsotg, hs_ep);
+\t\t\t\t} else {
+\t\t\t\t\t/* nothing moved yet: re-arm same request */
+\t\t\t\t\tdwc2_hsotg_txfifo_flush(hsotg,
+\t\t\t\t\t\ths_ep->fifo_index);
+\t\t\t\t\ths_ep->req = NULL;
+\t\t\t\t\tdwc2_gadget_start_next_request(hs_ep);
+\t\t\t\t}
 \t\t\t\treturn;
 \t\t\t}
 \t\t\tdwc2_hsotg_txfifo_flush(hsotg, hs_ep->fifo_index);
@@ -124,4 +177,4 @@ fifo_new = ('\t\tfor (i = 1; i < hsotg->num_of_eps; ++i) {\n'
             '\t\t\tval = dwc2_readl(hsotg->regs + DPTXFSIZN(i));\n')
 s = s.replace(fifo_anchor, fifo_new, 1)
 open(path, 'w', encoding='utf-8', newline='').write(s)
-print('OK: dwc2 iso-in EPDISBLD guard installed')
+print('OK: dwc2 iso-in EPDISBLD v2 installed')
