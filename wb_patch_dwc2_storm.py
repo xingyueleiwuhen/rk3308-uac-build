@@ -41,10 +41,14 @@ OLD_PRINT = ('\tdev_info(hsotg->dev, "WBDBG: EPDisbld %s idx=%d dir_in=%d\\n",\n
 NEW_PRINT = ('\t/* WB: epdisbld storm - rate limited, correct fields, keep a counter */\n'
              '\t{\n'
              '\t\tstatic unsigned long wb_epd_cnt;\n'
-             '\t\twb_epd_cnt++;\n'
-             '\t\tprintk_ratelimited(KERN_INFO\n'
-             '\t\t\t"WBDBG: EPDisbld ep=%s idx=%d dir_in=%d cnt=%lu\\n",\n'
-             '\t\t\ths_ep->name, idx, dir_in, wb_epd_cnt);\n'
+             '\t\t/* Stage1d: interval>1 isoc-IN (feedback ep) completes via\n'
+             '\t\t * EPDISBLD every ms; keep it out of the console. */\n'
+             '\t\tif (!hs_ep->isochronous || hs_ep->interval == 1) {\n'
+             '\t\t\twb_epd_cnt++;\n'
+             '\t\t\tprintk_ratelimited(KERN_INFO\n'
+             '\t\t\t\t"WBDBG: EPDisbld ep=%s idx=%d dir_in=%d cnt=%lu\\n",\n'
+             '\t\t\t\ths_ep->name, idx, dir_in, wb_epd_cnt);\n'
+             '\t\t}\n'
              '\t}\n')
 
 OLD_ISO = ('\t\tif (hs_ep->isochronous) {\n'
