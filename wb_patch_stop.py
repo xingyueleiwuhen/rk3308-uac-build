@@ -79,6 +79,8 @@ s = once(
     '\t\t/* WB: 只停队列，保留端点使能，避免 dwc2 flush 超时拖死 ep0 */\n'
     '\t\tdev_info(dev, "WB: alt0 stop %s (no disable)\\n", ep->name);\n'
     '\t\twb_stop_xfers(prm, ep);\n'
+    '\t\tif (ep == agdev->out_ep)\n'
+    '\t\t\tfree_ep_fback(agdev, prm);\n'
     '\t\treturn 0;\n'
     '\t}\n',
     'alt0',
