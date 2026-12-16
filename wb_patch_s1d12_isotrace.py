@@ -4,7 +4,7 @@
 
 Adds no behaviour change: only records compact fixed-size events from the
 dwc2 isoc-IN path (ep3in idx=3) and from f_uac2 completion callbacks into a
-static ring buffer (6.3 MB bss, not part of Image). /proc/wb_tr exports the
+static ring buffer (8.4 MB bss, not part of Image). /proc/wb_tr exports the
 ring as binary; "f" freezes, "r" resets+resumes, "d" resumes.
 
 Usage: wb_patch_s1d12_isotrace.py <gadget.c> <f_uac2.c>
@@ -77,8 +77,8 @@ struct wbtr_rec {
 };
 static struct wbtr_rec wbtr_ring[WBTR_N];
 static char wbtr_out[16 + 64 * 8 + WBTR_OUT_N * sizeof(struct wbtr_rec)];
-static u32 wbtr_pos;
-static u32 wbtr_evcnt[64];
+static atomic_t wbtr_pos = ATOMIC_INIT(0);
+static atomic_t wbtr_evcnt[64];
 static volatile int wbtr_frozen;
 static u32 wbtr_dump_len;
 
@@ -90,8 +90,8 @@ void wbtr(u32 ev, u32 a, u32 b, u32 c, u32 d)
 	if (wbtr_frozen)
 		return;
 	if (ev < 64)
-		__sync_fetch_and_add(&wbtr_evcnt[ev & 63], 1);
-	p = __sync_fetch_and_add(&wbtr_pos, 1);
+		atomic_inc(&wbtr_evcnt[ev & 63]);
+	p = (u32)atomic_inc_return(&wbtr_pos) - 1;
 	r = &wbtr_ring[p & (WBTR_N - 1)];
 	r->ts = ktime_get_ns();
 	r->ev = ev;
@@ -108,7 +108,7 @@ static ssize_t wbtr_proc_read(struct file *f, char __user *ubuf,
 	char *p;
 	int j;
 
-	pos = wbtr_pos;
+	pos = (u32)atomic_read(&wbtr_pos);
 	if (*off == 0 || wbtr_dump_len == 0) {
 		n = pos > WBTR_N ? WBTR_N : pos;
 		if (n > WBTR_OUT_N)
@@ -122,7 +122,7 @@ static ssize_t wbtr_proc_read(struct file *f, char __user *ubuf,
 		v = wbtr_frozen ? 1 : 0;
 		memcpy(p, &v, 4); p += 4;
 		for (j = 0; j < 64; j++) {
-			u64 c64 = wbtr_evcnt[j];
+			u64 c64 = (u32)atomic_read(&wbtr_evcnt[j]);
 			memcpy(p, &c64, 8); p += 8;
 		}
 		for (i = 0; i < n; i++) {
@@ -149,7 +149,7 @@ static ssize_t wbtr_proc_write(struct file *f, const char __user *ubuf,
 		wbtr_frozen = 1;
 	else if (b[0] == 'r') {
 		wbtr_frozen = 0;
-		wbtr_pos = 0;
+		atomic_set(&wbtr_pos, 0);
 		wbtr_dump_len = 0;
 		memset(wbtr_evcnt, 0, sizeof(wbtr_evcnt));
 	} else if (b[0] == 'd')
