@@ -156,20 +156,10 @@ jobs:
           python3 buildrepo/wb_patch_s1d11_fuproc.py kernel/drivers/usb/gadget/function/f_uac2.c kernel/drivers/usb/dwc2/gadget.c
           grep -n "wb_fu_proc_init\|s1d11" kernel/drivers/usb/gadget/function/f_uac2.c kernel/drivers/usb/dwc2/gadget.c | head -8
 
-      - name: Apply Stage1d s1d12 isoc-IN ep3in trace ring patch
+      - name: Apply Stage1f s1f1 isoc-IN NAK stall recovery patch (production)
         run: |-
-          python3 buildrepo/wb_patch_s1d12_isotrace.py kernel/drivers/usb/dwc2/gadget.c kernel/drivers/usb/gadget/function/f_uac2.c
-          grep -n "s1d12 isotrace" kernel/drivers/usb/dwc2/gadget.c kernel/drivers/usb/gadget/function/f_uac2.c | head -4
-
-      - name: Apply Stage1d s1d13 trace auto-freeze patch
-        run: |-
-          python3 buildrepo/wb_patch_s1d13_autofreeze.py kernel/drivers/usb/dwc2/gadget.c
-          grep -n "s1d13 autofreeze" kernel/drivers/usb/dwc2/gadget.c | head -3
-
-      - name: Apply Stage1f s1d14 isoc-IN NAK stall recovery patch
-        run: |-
-          python3 buildrepo/wb_patch_s1d14_nakfix.py kernel/drivers/usb/dwc2/gadget.c
-          grep -n "s1d14 nakfix" kernel/drivers/usb/dwc2/gadget.c | head -3
+          python3 buildrepo/wb_patch_s1f1_nakfix_clean.py kernel/drivers/usb/dwc2/gadget.c
+          grep -n "s1f1 nakfix" kernel/drivers/usb/dwc2/gadget.c | head -3
 
       - name: Apply Stage1f s1f2 incomplete-iso-in/out fix patch
         run: |-
