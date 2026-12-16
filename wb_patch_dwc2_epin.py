@@ -99,16 +99,18 @@ new_block = '''\tif (dir_in) {
 \t\t\t\t\treturn;
 \t\t\t\t}
 \t\t\t\tif (!hs_ep->req) {
-\t\t\t\t\tprintk_ratelimited(KERN_INFO
-\t\t\t\t\t\t"WB: epdisbld_iso_in ep=%s no-req rearm cnt=%lu\\n",
-\t\t\t\t\t\ths_ep->name, wb_epd_iso_cnt);
+\t\t\t\t\tif (hs_ep->interval == 1)
+\t\t\t\t\t\tprintk_ratelimited(KERN_INFO
+\t\t\t\t\t\t\t"WB: epdisbld_iso_in ep=%s no-req rearm cnt=%lu\\n",
+\t\t\t\t\t\t\ths_ep->name, wb_epd_iso_cnt);
 \t\t\t\t\tdwc2_gadget_start_next_request(hs_ep);
 \t\t\t\t\treturn;
 \t\t\t\t}
-\t\t\t\tprintk_ratelimited(KERN_INFO
-\t\t\t\t\t"WB: epdisbld_iso_in ep=%s xfersize=%u loaded=%u cnt=%lu\\n",
-\t\t\t\t\ths_ep->name, wb_xfersize,
-\t\t\t\t\ths_ep->size_loaded, wb_epd_iso_cnt);
+\t\t\t\tif (hs_ep->interval == 1)
+\t\t\t\t\tprintk_ratelimited(KERN_INFO
+\t\t\t\t\t\t"WB: epdisbld_iso_in ep=%s xfersize=%u loaded=%u cnt=%lu\\n",
+\t\t\t\t\t\ths_ep->name, wb_xfersize,
+\t\t\t\t\t\ths_ep->size_loaded, wb_epd_iso_cnt);
 \t\t\t\tif (wb_xfersize < hs_ep->size_loaded ||
 \t\t\t\t    !hs_ep->size_loaded) {
 \t\t\t\t\t/* data moved (or zero-length req): retire */
