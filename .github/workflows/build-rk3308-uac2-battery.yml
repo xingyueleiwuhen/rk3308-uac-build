@@ -89,6 +89,11 @@ jobs:
           echo "=== isoc-watch anchors ==="
           grep -n "WBISO\|wb_iso_tick\|jiffies.h" kernel/drivers/usb/gadget/function/f_uac2.c
 
+      - name: Silence WBISO heartbeat in IRQ (Stage1d s1d7)
+        run: |-
+          python3 buildrepo/wb_patch_s1d7_silence.py kernel/drivers/usb/gadget/function/f_uac2.c
+          grep -n "WB: silence WBISO" kernel/drivers/usb/gadget/function/f_uac2.c
+
       - name: Apply dwc2 CNAK patch
         run: |-
           python3 buildrepo/wb_patch_dwc2_cnak.py kernel/drivers/usb/dwc2/gadget.c
