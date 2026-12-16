@@ -151,6 +151,11 @@ jobs:
           python3 buildrepo/wb_patch_s1d10_incompl.py kernel/drivers/usb/dwc2/gadget.c
           grep -n "s1d10 incompl skip" kernel/drivers/usb/dwc2/gadget.c | head -5
 
+      - name: Apply Stage1d s1d11 FU proc bridge patch
+        run: |-
+          python3 buildrepo/wb_patch_s1d11_fuproc.py kernel/drivers/usb/gadget/function/f_uac2.c kernel/drivers/usb/dwc2/gadget.c
+          grep -n "wb_fu_proc_init\|s1d11" kernel/drivers/usb/gadget/function/f_uac2.c kernel/drivers/usb/dwc2/gadget.c | head -8
+
       - name: Enable UAC2 + PMIC + as9067 in rk3308_linux_defconfig
         working-directory: kernel
         run: |-
