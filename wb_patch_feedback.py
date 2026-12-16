@@ -73,6 +73,9 @@ agdev_iso_fback_complete(struct usb_ep *ep, struct usb_request *req)
 	if (req->status == -ESHUTDOWN)
 		return;
 
+	if (req->status == -ECONNRESET || req->status == -ECONNREFUSED)
+		return;
+
 	if (status)
 		pr_debug("%s: iso_complete status(%d) %d/%d\n",
 			__func__, status, req->actual, req->length);
@@ -268,7 +271,7 @@ def patch(s):
 
     # 11) set_alt alt==1 末尾：启动反馈端点（仅 AS OUT）
     FEEDBACK_START = r'''
-	if (ep == agdev->out_ep && agdev->in_ep_fback) {
+	if (ep == agdev->out_ep && agdev->in_ep_fback && !prm->fb_ep_enabled) {
 		struct usb_ep *epf = agdev->in_ep_fback;
 		struct usb_request *reqf;
 		unsigned int flen;
