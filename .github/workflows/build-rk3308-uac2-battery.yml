@@ -121,6 +121,16 @@ jobs:
           python3 buildrepo/wb_patch_dwc2_epin.py kernel/drivers/usb/dwc2/gadget.c
           grep -n "Stage1d" kernel/drivers/usb/dwc2/gadget.c | head -5
 
+      - name: Apply Stage1d iso-complete safety clamp patch
+        run: |-
+          python3 buildrepo/wb_patch_stage1d_safety.py kernel/drivers/usb/gadget/function/f_uac2.c
+          grep -n "iso_complete clamp\|Stage1d safety" kernel/drivers/usb/gadget/function/f_uac2.c
+
+      - name: Apply Stage1d dwc2 outdone diagnostics patch
+        run: |-
+          python3 buildrepo/wb_patch_stage1d_outdiag.py kernel/drivers/usb/dwc2/gadget.c
+          grep -n "outdone ep=" kernel/drivers/usb/dwc2/gadget.c
+
       - name: Enable UAC2 + PMIC + as9067 in rk3308_linux_defconfig
         working-directory: kernel
         run: |-
@@ -178,6 +188,13 @@ jobs:
           echo "--- BAT_INFO strings in Image ---"
           strings arch/arm64/boot/Image.bat | grep -c 'rk816-bat:' || true
 
+      - name: Export System.map
+        run: |-
+          ls -l kernel/vmlinux
+          aarch64-linux-gnu-nm kernel/vmlinux | sort > System.map
+          wc -l System.map
+          grep -E ' (rb_insert_color|hrtimer_interrupt|enqueue_hrtimer|agdev_iso_complete|dwc2_hsotg_handle_outdone)$' System.map
+
       - name: Upload kernel artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -193,5 +210,7 @@ jobs:
         run: |-
           TAG="bat-$(date +%Y%m%d%H%M%S)"
           gh release create "$TAG" --title "$TAG" --notes "PMIC + as9067(ATS9607) LED/key driver, ldo4 kept enabled" || true
-          gh release upload "$TAG" kernel/arch/arm64/boot/Image.bat --clobber
+          gh release upload "$TAG" kernel/arch/arm64/boot/Image.bat System.map \
+            kernel/drivers/usb/gadget/function/f_uac2.c \
+            kernel/drivers/usb/dwc2/gadget.c --clobber
           echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
