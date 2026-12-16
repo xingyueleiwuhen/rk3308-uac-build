@@ -30,10 +30,10 @@ if MARK not in s:
         s = s.replace(old, new, 1)
 
     rep('#include <linux/platform_device.h>\n',
-        '#include <linux/platform_device.h>\n#include <linux/proc_fs.h>\n#include <linux/uaccess.h>\n',
+        '#include <linux/platform_device.h>\n#include <linux/fs.h>\n#include <linux/proc_fs.h>\n#include <linux/uaccess.h>\n',
         'includes')
 
-    rep('struct audio_dev *func_to_agdev(struct usb_function *f)\n',
+    rep('static inline\nstruct audio_dev *func_to_agdev(struct usb_function *f)\n',
         'static struct audio_dev *wb_proc_dev;\n\n'
         'static ssize_t wb_fu_proc_read(struct file *f, char __user *ubuf,\n'
         '                               size_t len, loff_t *off)\n'
@@ -104,7 +104,7 @@ if MARK not in s:
         '}\n'
         'late_initcall(wb_fu_proc_init);\n'
         '\n'
-        'struct audio_dev *func_to_agdev(struct usb_function *f)\n',
+        'static inline\nstruct audio_dev *func_to_agdev(struct usb_function *f)\n',
         'proc code')
 
     rep('\tstruct f_uac2_opts *uac2_opts;\n',
