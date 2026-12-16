@@ -103,5 +103,25 @@ q_new = ('\tfirst = list_empty(&hs_ep->queue);\n'
          '\n'
          '\tif (first) {\n')
 s = s.replace(q_anchor, q_new, 1)
+
+# Only consider TX FIFOs actually configured in DT (g_tx_fifo_sz[i] != 0).
+# num_of_eps=10 on RK3308 but the DT configures only 6 TX FIFOs; reading
+# DPTXFSIZN(i) beyond the real count aliases earlier registers and previously
+# made ep3in (mps=24) pick phantom FIFO idx=8 (TXFNUM=8) -> DMA could not move
+# data, no XFERCOMPL, host capture got zero packets.
+fifo_anchor = ('\t\tfor (i = 1; i < hsotg->num_of_eps; ++i) {\n'
+               '\t\t\tif (hsotg->fifo_map & (1<<i))\n'
+               '\t\t\t\tcontinue;\n'
+               '\t\t\tval = dwc2_readl(hsotg->regs + DPTXFSIZN(i));\n')
+if s.count(fifo_anchor) != 1:
+    raise SystemExit('ERROR: fifo loop anchor count=%d' % s.count(fifo_anchor))
+fifo_new = ('\t\tfor (i = 1; i < hsotg->num_of_eps; ++i) {\n'
+            '\t\t\t/* WB Stage1d: skip TX FIFO slots not configured in DT */\n'
+            '\t\t\tif (!hsotg->g_tx_fifo_sz[i])\n'
+            '\t\t\t\tcontinue;\n'
+            '\t\t\tif (hsotg->fifo_map & (1<<i))\n'
+            '\t\t\t\tcontinue;\n'
+            '\t\t\tval = dwc2_readl(hsotg->regs + DPTXFSIZN(i));\n')
+s = s.replace(fifo_anchor, fifo_new, 1)
 open(path, 'w', encoding='utf-8', newline='').write(s)
 print('OK: dwc2 iso-in EPDISBLD guard installed')
